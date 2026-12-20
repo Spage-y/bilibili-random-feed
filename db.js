@@ -1,0 +1,229 @@
+const database = new Promise((resolve, reject) => {
+  const request = indexedDB.open("bilibili-random-feed", 3);
+  request.onupgradeneeded = () => {
+    const db = request.result;
+    if (!db.objectStoreNames.contains("creators")) db.createObjectStore("creators", { keyPath: "uid" });
+    if (!db.objectStoreNames.contains("videos")) {
+      const videos = db.createObjectStore("videos", { keyPath: "bvid" });
+      videos.createIndex("uid", "uid");
+    }
+    if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
+    if (!db.objectStoreNames.contains("syncStates")) db.createObjectStore("syncStates", { keyPath: "key" });
+    if (!db.objectStoreNames.contains("history")) db.createObjectStore("history", { keyPath: "bvid" });
+    if (!db.objectStoreNames.contains("recovery")) db.createObjectStore("recovery", { keyPath: ["store", "key"] });
+  };
+  request.onsuccess = () => {
+    const db = request.result;
+    db.onversionchange = () => db.close();
+    resolve(db);
+  };
+  request.onerror = () => reject(request.error);
+  request.onblocked = () => reject(new Error("数据库升级被旧版页面阻塞。请等待旧版同步完成并关闭旧版推荐页面。"));
+});
+
+function transactionDone(transaction) {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = resolve;
+    transaction.onabort = () => reject(transaction.error || new Error("数据库事务已取消"));
+    transaction.onerror = () => reject(transaction.error || new Error("数据库事务失败"));
+  });
+}
+
+function upsertRecords(store, name, records) {
+  for (const record of records) {
+    if (name === "creators") {
+      const request = store.get(record.uid);
+      request.onsuccess = () => {
+        const old = request.result || {};
+        store.put({
+          ...old, ...record,
+          name: record.name || old.name || record.uid,
+          followingAccounts: [...new Set([...(Array.isArray(old.followingAccounts) ? old.followingAccounts : []), ...(record.followingAccounts || [])])]
+        });
+      };
+    } else if (name === "videos" || name === "history") {
+      const request = store.get(record.bvid);
+      request.onsuccess = () => {
+        const old = request.result || {};
+        const merged = { ...old, ...record };
+        if (name === "videos") {
+          // A video can occur in several collections and ordinary submissions.
+          merged.sources = [...new Set([...(Array.isArray(old.sources) ? old.sources : []), ...(record.sources || [])])];
+          for (const field of ["author", "cover", "published", "duration"]) {
+            if (!record[field] && old[field]) merged[field] = old[field];
+          }
+        }
+        store.put(merged);
+      };
+    } else {
+      store.put(record);
+    }
+  }
+}
+
+async function writeRecords(name, records) {
+  const db = await database;
+  const transaction = db.transaction(name, "readwrite");
+  const done = transactionDone(transaction);
+  upsertRecords(transaction.objectStore(name), name, records);
+  await done;
+}
+
+async function writeCheckpoint(checkpoint) {
+  await writeRecords("syncStates", [checkpoint]);
+}
+
+async function commitPage(checkpoint, records) {
+  const db = await database;
+  const storeName = checkpoint.kind === "following" ? "creators" : "videos";
+  const names = [...new Set([storeName, "creators", "syncStates"])];
+  const transaction = db.transaction(names, "readwrite");
+  const done = transactionDone(transaction);
+  const data = storeName === "videos"
+    ? records.map(record => ({ ...record, sources: [checkpoint.key], unavailable: false, unavailableAt: null }))
+    : records.map(record => ({ ...record, followingAccounts: [checkpoint.uid] }));
+  upsertRecords(transaction.objectStore(storeName), storeName, data);
+  if (storeName === "videos" && records.length) {
+    upsertRecords(transaction.objectStore("creators"), "creators", [{ uid: checkpoint.uid, name: records[0].author }]);
+  }
+  // Only an exact, fully traversed ordinary upload list can mark missing
+  // records unavailable. Keep the metadata, suppression history and other sources.
+  const unavailable = [];
+  if (storeName === "videos" && checkpoint.status === "complete" && checkpoint.scannedPages === checkpoint.pages) {
+    const seen = new Set(checkpoint.ids);
+    const request = transaction.objectStore("videos").index("uid").openCursor(checkpoint.uid);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const video = cursor.value;
+      const ordinaryOnly = Array.isArray(video.sources) ? video.sources.every(source => source === checkpoint.key) : !video.sources;
+      if (ordinaryOnly && !seen.has(video.bvid) && !video.unavailable) {
+        cursor.update({ ...video, unavailable: true, unavailableAt: checkpoint.updatedAt });
+        unavailable.push(video.bvid);
+      }
+      cursor.continue();
+    };
+  }
+  transaction.objectStore("syncStates").put(checkpoint);
+  await done;
+  return unavailable;
+}
+
+async function readAll(name) {
+  const db = await database;
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(name, "readonly").objectStore(name).getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function countRecords(name) {
+  const db = await database;
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(name, "readonly").objectStore(name).count();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function writeMeta(key, value) {
+  const db = await database;
+  const transaction = db.transaction("meta", "readwrite");
+  const done = transactionDone(transaction);
+  transaction.objectStore("meta").put(value, key);
+  await done;
+}
+
+async function readMeta(key) {
+  const db = await database;
+  return new Promise((resolve, reject) => {
+    const request = db.transaction("meta").objectStore("meta").get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+const backupStores = ["creators", "videos", "syncStates", "history", "meta"];
+
+function requestResult(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function exportDatabase() {
+  const db = await database;
+  const transaction = db.transaction(backupStores, "readonly");
+  const done = transactionDone(transaction);
+  const reads = backupStores.map(async name => {
+    const store = transaction.objectStore(name);
+    if (name === "meta") {
+      const [keys, values] = await Promise.all([requestResult(store.getAllKeys()), requestResult(store.getAll())]);
+      return [name, keys.map((key, index) => [key, values[index]])];
+    }
+    return [name, await requestResult(store.getAll())];
+  });
+  const [entries] = await Promise.all([Promise.all(reads), done]);
+  return Object.fromEntries(entries);
+}
+
+async function restoreDatabase(data, settings = {}) {
+  const db = await database;
+  const transaction = db.transaction([...backupStores, "recovery"], "readwrite");
+  const done = transactionDone(transaction);
+  const recovery = transaction.objectStore("recovery");
+  const failureHandled = done.catch(() => {});
+  try {
+    recovery.clear();
+    recovery.put({ store: "settings", key: "snapshot", value: { settings, exportedAt: new Date().toISOString() } });
+    // Each stored row is copied to the recovery store before its original store
+    // is cleared. The entire operation is atomic, including the recovery copy.
+    const copies = Promise.all(backupStores.map(name => new Promise((resolve, reject) => {
+      const store = transaction.objectStore(name);
+      const request = store.openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        try {
+          const cursor = request.result;
+          if (cursor) {
+            recovery.put({ store: name, key: cursor.primaryKey, value: cursor.value });
+            cursor.continue();
+            return;
+          }
+          store.clear();
+          for (const record of data[name]) {
+            if (name === "meta") store.put(record[1], record[0]);
+            else store.put(record);
+          }
+          resolve();
+        } catch (error) {
+          reject(error);
+          transaction.abort();
+        }
+      };
+    })));
+    await Promise.race([copies, done]);
+  } catch (error) {
+    try { transaction.abort(); } catch { /* Already aborted. */ }
+    await failureHandled;
+    throw error;
+  }
+  await done;
+}
+
+async function exportRecoveryDatabase() {
+  const rows = await readAll("recovery");
+  const metadata = rows.find(row => row.store === "settings" && row.key === "snapshot");
+  if (!metadata) return null;
+  const data = Object.fromEntries(backupStores.map(name => [name, []]));
+  for (const row of rows) {
+    if (row.store === "settings") continue;
+    if (row.store === "meta") data.meta.push([row.key, row.value]);
+    else data[row.store]?.push(row.value);
+  }
+  return { data, ...metadata.value };
+}
+
+export { writeRecords, readAll, countRecords, writeMeta, readMeta, writeCheckpoint, commitPage, exportDatabase, restoreDatabase, exportRecoveryDatabase };

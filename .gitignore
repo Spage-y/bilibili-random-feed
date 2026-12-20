@@ -1,0 +1,15 @@
+# Private exports and browser test profiles
+bilibili-uids-*.txt
+bilibili-random-feed-*.json
+*.backup.json
+*.crx
+*.pem
+.env
+.env.*
+*.log
+node_modules/
+coverage/
+test-results/
+playwright-report/
+browser-profile/
+bilibili-random-feed-v*.zip

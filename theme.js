@@ -1,0 +1,7 @@
+(() => {
+  const stored = localStorage.getItem("theme");
+  const theme = stored === "dark" || stored === "light"
+    ? stored
+    : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  document.documentElement.dataset.theme = theme;
+})();

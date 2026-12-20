@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>B站历史视频随机推荐</title>
+  <link rel="icon" type="image/png" href="icons/icon-32.png">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <button id="brandHome" class="brand-mark" type="button" aria-label="回到顶部并重新随机" title="回到顶部并重新随机">↻</button>
+        <h1>历史视频随机推荐</h1>
+        <div class="mode-switch" role="group" aria-label="随机推荐模式">
+          <button id="videoMode" data-mode="video" aria-pressed="true" type="button">视频随机</button>
+          <button id="creatorMode" data-mode="creator" aria-pressed="false" type="button">UP 主随机</button>
+        </div>
+      </div>
+      <div class="header-stats" aria-live="polite"><span><strong id="creatorCount">0</strong> UP 主</span><span><strong id="videoCount">0</strong> 个视频</span></div>
+      <div class="header-actions">
+
+        <a class="secondary header-link" href="https://www.bilibili.com/watchlater/#/list" target="_blank" rel="noopener noreferrer">稍后再看</a>
+        <button id="manageOpen" class="primary" type="button">管理中心 <span id="syncIndicator" hidden>· 同步中</span></button>
+        <button id="theme" class="icon-button" type="button" aria-label="切换至深色主题" title="切换主题">☾</button>
+      </div>
+    </div>
+  </header>
+  <main class="feed" aria-label="随机视频推荐">
+    <div id="videoWindow">
+      <div id="beforeVideos" aria-hidden="true"></div>
+      <div id="videos" class="video-grid"></div>
+      <div id="afterVideos" aria-hidden="true"></div>
+    </div>
+    <div id="empty" class="empty" hidden>
+      <h2>还没有可以推荐的视频</h2>
+      <p id="emptyText">同步首批 UP 主投稿后，视频会出现在这里。</p>
+      <button id="emptySync" class="primary" type="button">打开数据同步</button>
+    </div>
+    <div id="feedTail" class="feed-tail" hidden>
+      <div id="feedStatus" role="status" aria-live="polite"></div>
+      <button id="loadMore" class="secondary" type="button">继续加载</button>
+    </div>
+    <div id="sentinel" aria-hidden="true"></div>
+  </main>
+
+  <button id="scrollFab" class="scroll-fab" type="button" aria-label="重新随机" title="重新随机">↻</button>
+
+  <dialog id="manageDialog" aria-labelledby="manageTitle">
+    <div class="dialog-header">
+      <div><h2 id="manageTitle">管理中心</h2><p id="manageDescription">同步历史投稿，管理推荐范围与本地数据。</p></div>
+      <button id="manageClose" class="icon-button close-button" type="button" aria-label="关闭管理中心">×</button>
+    </div>
+    <nav class="management-tabs" aria-label="管理功能">
+      <button class="secondary" type="button" data-panel="syncPanel" aria-pressed="true">数据同步</button>
+      <button class="secondary" type="button" data-panel="creatorPanel" aria-pressed="false">UP 主管理</button>
+      <button class="secondary" type="button" data-panel="excludedPanel" aria-pressed="false">屏蔽管理</button>
+      <button class="secondary" type="button" data-panel="settingsPanel" aria-pressed="false">设置与备份</button>
+    </nav>
+    <section id="syncPanel" class="dialog-body">
+      <div class="source-grid">
+        <div class="source-box">
+          <h3>导入关注列表</h3>
+          <label for="account">关注账号 UID · 自动识别或手动输入</label>
+          <div class="field-row"><input id="account" inputmode="numeric" placeholder="自动识别或输入 UID"><button id="detect" class="secondary" type="button">识别</button></div>
+          <button id="following" class="primary" type="button">导入关注列表</button>
+        </div>
+        <div class="source-box">
+          <h3>导入指定 UP 主</h3>
+          <label for="uids">UP 主 UID（可输入多个）</label>
+          <textarea id="uids" rows="2" placeholder="用换行、空格或逗号分隔"></textarea>
+          <button id="uploads" class="primary" type="button">同步这些 UP 主的投稿</button>
+        </div>
+      </div>
+      <div class="sync-controls">
+        <button id="all" class="primary" type="button">同步全部投稿</button>
+        <button id="cancel" class="secondary" type="button" disabled hidden>停止同步</button>
+        <details id="syncMore" class="sync-more">
+          <summary class="secondary">更多操作 <span aria-hidden="true">▾</span></summary>
+          <div class="sync-more-menu">
+            <button id="retryFailed" type="button">仅重试失败的 UP 主</button>
+            <button id="retryWarnings" type="button">仅核对数量差异</button>
+            <button id="verifyUpdated" type="button">核对未完整验证的历史投稿</button>
+            <button id="updateAll" type="button">立即更新全部投稿</button>
+            <button id="refreshAll" type="button">完整重新核对全部投稿</button>
+          </div>
+        </details>
+      </div>
+      <p id="syncActionHint" class="sync-action-hint">先导入关注列表或指定 UP 主。</p>
+      <div class="sync-progress">
+        <div class="status" role="status" aria-live="polite" id="status">等待同步。同步期间可以关闭此窗口，继续浏览视频。</div>
+        <progress id="progress" value="0" max="1"></progress>
+        <pre id="log" aria-label="同步记录"></pre>
+      </div>
+      <div class="source-section">
+        <h3>同步记录</h3>
+        <p id="sourceSummary">尚未校验数据来源。</p>
+        <div class="source-table-wrap"><table class="source-table"><thead><tr><th>来源</th><th>页数</th><th>去重数量</th><th>状态</th><th>说明</th></tr></thead><tbody id="sourceRows"></tbody></table></div>
+      </div>
+    </section>
+    <section id="creatorPanel" class="dialog-body" hidden>
+      <div class="manager-toolbar">
+        <input id="creatorSearch" placeholder="搜索 UP 主昵称或 UID" aria-label="搜索 UP 主">
+        <select id="creatorSort" aria-label="UP 主排序">
+          <option value="name">按昵称排序</option>
+          <option value="count">收录数量 · 多到少</option>
+          <option value="status">同步状态 · 待处理优先</option>
+          <option value="updated">更新时间 · 最近优先</option>
+        </select>
+        <button id="enableAll" type="button" class="secondary">全部参与推荐</button>
+        <button id="disableAll" type="button" class="secondary">全部暂停推荐</button>
+      </div>
+      <p id="managerSummary" class="manager-summary" role="status"></p>
+      <div class="manager-table-wrap">
+        <table class="source-table manager-table"><thead><tr><th>UP 主</th><th>UID</th><th>来源</th><th>已收录</th><th>同步状态</th><th>最后更新</th><th>参与推荐</th><th>操作</th></tr></thead><tbody id="creatorRows"></tbody></table>
+      </div>
+    </section>
+    <section id="excludedPanel" class="dialog-body" hidden>
+      <h3>暂停推荐的 UP 主 <span id="disabledCount">0</span></h3>
+      <div class="manager-table-wrap"><table class="source-table"><thead><tr><th>UP 主</th><th>UID</th><th>操作</th></tr></thead><tbody id="disabledRows"></tbody></table></div>
+      <div class="excluded-section">
+        <h3>不再推送的视频 <span id="excludedCount">0</span></h3>
+        <div class="manager-table-wrap"><table class="source-table excluded-table"><thead><tr><th>视频</th><th>UP 主</th><th>操作</th></tr></thead><tbody id="excludedRows"></tbody></table></div>
+      </div>
+    </section>
+    <section id="settingsPanel" class="dialog-body" hidden>
+      <div class="source-grid">
+        <div class="source-box">
+          <h3>网页悬浮球</h3>
+          <label class="setting-checkbox"><input id="launcherEnabled" type="checkbox" checked> 显示 B站网页悬浮球</label>
+          <p>移动鼠标展开，长按拖至任意边缘。关闭后可通过扩展工具栏打开推荐页。</p>
+        </div>
+        <div class="source-box">
+          <h3>导出 UID 列表</h3>
+          <label for="uidScope">导出范围</label>
+          <select id="uidScope">
+            <option value="all">全部已导入 UP 主</option>
+            <option value="following">最近一次完成的关注列表（按同步页填写的账号）</option>
+            <option value="pending">尚未完成同步的 UP 主</option>
+          </select>
+          <button id="exportUids" class="secondary" type="button">下载 TXT</button>
+        </div>
+        <div class="source-box">
+          <h3>完整数据备份</h3>
+          <p>保存视频、UP 主、屏蔽设置、同步进度与主题等设置，迁移时可直接恢复。</p>
+          <button id="exportBackup" class="primary" type="button">下载 JSON 备份</button>
+        </div>
+        <div class="source-box">
+          <h3>恢复备份</h3>
+          <p>选择此前导出的 JSON 文件。确认恢复后将以备份中的数据替换当前数据库。</p>
+          <input id="backupFile" type="file" accept=".json,application/json">
+          <button id="restoreBackup" class="secondary" type="button">恢复备份</button>
+          <button id="exportRecovery" class="secondary" type="button">下载上次恢复前的自动备份</button>
+        </div>
+      </div>
+    </section>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="dashboard.js"></script>
+</body>
+</html>
