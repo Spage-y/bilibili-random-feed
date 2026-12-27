@@ -14,10 +14,30 @@
       <div class="brand">
         <button id="brandHome" class="brand-mark" type="button" aria-label="回到顶部并重新随机" title="回到顶部并重新随机">↻</button>
         <h1>历史视频随机推荐</h1>
-        <div class="mode-switch" role="group" aria-label="随机推荐模式">
-          <button id="videoMode" data-mode="video" aria-pressed="true" type="button">视频随机</button>
-          <button id="creatorMode" data-mode="creator" aria-pressed="false" type="button">UP 主随机</button>
-        </div>
+        <nav class="source-switch" aria-label="推荐来源">
+          <button id="allSource" type="button" aria-pressed="false">全部</button>
+          <div class="source-choice">
+            <div class="split-button">
+              <button id="uploadSource" type="button" aria-pressed="true">关注投稿</button>
+              <button id="modeToggle" type="button" aria-label="选择随机模式" aria-controls="modePanel" aria-expanded="false" title="选择随机模式">⋮</button>
+            </div>
+            <div id="modePanel" class="source-popover" hidden>
+              <button id="videoMode" type="button" aria-pressed="true">视频随机</button>
+              <button id="creatorMode" type="button" aria-pressed="false">UP 主随机</button>
+            </div>
+          </div>
+          <div class="source-choice">
+            <button id="librarySource" type="button" aria-pressed="false" aria-controls="libraryPanel" aria-expanded="false">收藏与合集 <span class="chevron"></span></button>
+            <div id="libraryPanel" class="source-popover library-popover" hidden>
+              <div class="library-tools">
+                <button id="readLibrary" type="button" class="secondary">读取我的列表</button>
+                <button id="syncLibrary" type="button" class="primary" disabled>同步所选</button>
+              </div>
+              <p id="libraryHint" role="status">登录 B 站后，读取你创建和订阅的列表。</p>
+              <div id="libraryLists"></div>
+            </div>
+          </div>
+        </nav>
       </div>
       <div class="header-stats" aria-live="polite"><span><strong id="creatorCount">0</strong> UP 主</span><span><strong id="videoCount">0</strong> 个视频</span></div>
       <div class="header-actions">
@@ -56,6 +76,7 @@
     <nav class="management-tabs" aria-label="管理功能">
       <button class="secondary" type="button" data-panel="syncPanel" aria-pressed="true">数据同步</button>
       <button class="secondary" type="button" data-panel="creatorPanel" aria-pressed="false">UP 主管理</button>
+      <button class="secondary" type="button" data-panel="libraryManagerPanel" aria-pressed="false">合集管理</button>
       <button class="secondary" type="button" data-panel="excludedPanel" aria-pressed="false">屏蔽管理</button>
       <button class="secondary" type="button" data-panel="settingsPanel" aria-pressed="false">设置与备份</button>
     </nav>
@@ -115,6 +136,19 @@
       <p id="managerSummary" class="manager-summary" role="status"></p>
       <div class="manager-table-wrap">
         <table class="source-table manager-table"><thead><tr><th>UP 主</th><th>UID</th><th>来源</th><th>已收录</th><th>同步状态</th><th>最后更新</th><th>参与推荐</th><th>操作</th></tr></thead><tbody id="creatorRows"></tbody></table>
+      </div>
+    </section>
+    <section id="libraryManagerPanel" class="dialog-body" hidden>
+      <div class="manager-toolbar">
+        <input id="librarySearch" type="search" placeholder="搜索收藏夹或合集名称" aria-label="搜索收藏夹或合集名称">
+        <button id="readManagerLibrary" type="button" class="secondary" hidden>读取我的列表</button>
+      </div>
+      <p id="librarySummary" class="manager-summary" role="status"></p>
+      <div id="libraryTable" class="manager-table-wrap">
+        <table class="source-table manager-table">
+          <thead><tr><th>名称</th><th>类型</th><th>视频数</th><th>同步状态</th><th>参与推荐</th></tr></thead>
+          <tbody id="libraryRows"></tbody>
+        </table>
       </div>
     </section>
     <section id="excludedPanel" class="dialog-body" hidden>

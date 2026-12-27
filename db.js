@@ -37,7 +37,9 @@ function upsertRecords(store, name, records) {
         const old = request.result || {};
         store.put({
           ...old, ...record,
-          name: record.name || old.name || record.uid,
+          name: record.libraryOnly && old.name ? old.name : record.name || old.name || record.uid,
+          libraryOnly: record.manual || record.followingAccounts?.length ? false
+            : old.uid ? old.libraryOnly === true : record.libraryOnly === true,
           followingAccounts: [...new Set([...(Array.isArray(old.followingAccounts) ? old.followingAccounts : []), ...(record.followingAccounts || [])])]
         });
       };
@@ -48,7 +50,9 @@ function upsertRecords(store, name, records) {
         const merged = { ...old, ...record };
         if (name === "videos") {
           // A video can occur in several collections and ordinary submissions.
-          merged.sources = [...new Set([...(Array.isArray(old.sources) ? old.sources : []), ...(record.sources || [])])];
+          const previous = Array.isArray(old.sources) && old.sources.length ? old.sources
+            : old.uid && !old.unavailable ? ["uploads:" + old.uid] : [];
+          merged.sources = [...new Set([...previous, ...(record.sources || [])])];
           for (const field of ["author", "cover", "published", "duration"]) {
             if (!record[field] && old[field]) merged[field] = old[field];
           }
@@ -73,7 +77,7 @@ async function writeCheckpoint(checkpoint) {
   await writeRecords("syncStates", [checkpoint]);
 }
 
-async function commitPage(checkpoint, records) {
+async function commitPage(checkpoint, records, removedSources = [], previousIds = []) {
   const db = await database;
   const storeName = checkpoint.kind === "following" ? "creators" : "videos";
   const names = [...new Set([storeName, "creators", "syncStates"])];
@@ -83,26 +87,40 @@ async function commitPage(checkpoint, records) {
     ? records.map(record => ({ ...record, sources: [checkpoint.key], unavailable: false, unavailableAt: null }))
     : records.map(record => ({ ...record, followingAccounts: [checkpoint.uid] }));
   upsertRecords(transaction.objectStore(storeName), storeName, data);
-  if (storeName === "videos" && records.length) {
+  if (checkpoint.kind === "uploads" && records.length) {
     upsertRecords(transaction.objectStore("creators"), "creators", [{ uid: checkpoint.uid, name: records[0].author }]);
   }
-  // Only an exact, fully traversed ordinary upload list can mark missing
-  // records unavailable. Keep the metadata, suppression history and other sources.
+  // A full scan can remove one membership without hiding a video in another list.
   const unavailable = [];
   if (storeName === "videos" && checkpoint.status === "complete" && checkpoint.scannedPages === checkpoint.pages) {
     const seen = new Set(checkpoint.ids);
-    const request = transaction.objectStore("videos").index("uid").openCursor(checkpoint.uid);
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      const video = cursor.value;
-      const ordinaryOnly = Array.isArray(video.sources) ? video.sources.every(source => source === checkpoint.key) : !video.sources;
-      if (ordinaryOnly && !seen.has(video.bvid) && !video.unavailable) {
-        cursor.update({ ...video, unavailable: true, unavailableAt: checkpoint.updatedAt });
-        unavailable.push(video.bvid);
+    const store = transaction.objectStore("videos");
+    function removeMissing(video) {
+      if (!video || seen.has(video.bvid) || video.unavailable) return;
+      const sources = video.sources?.length ? video.sources : ["uploads:" + video.uid];
+      if (!sources.includes(checkpoint.key)) return;
+      const remaining = sources.filter(key => key !== checkpoint.key);
+      const updated = { ...video, sources: remaining, unavailable: !remaining.length,
+        unavailableAt: remaining.length ? null : checkpoint.updatedAt };
+      store.put(updated);
+      if (updated.unavailable) unavailable.push(video.bvid);
+      removedSources.push(updated);
+    }
+    if (checkpoint.kind === "uploads") {
+      const request = store.index("uid").openCursor(checkpoint.uid);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        removeMissing(cursor.value);
+        cursor.continue();
+      };
+    } else {
+      for (const id of previousIds) {
+        if (seen.has(id)) continue;
+        const request = store.get(id);
+        request.onsuccess = () => removeMissing(request.result);
       }
-      cursor.continue();
-    };
+    }
   }
   transaction.objectStore("syncStates").put(checkpoint);
   await done;

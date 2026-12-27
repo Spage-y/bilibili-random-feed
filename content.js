@@ -161,6 +161,10 @@
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id || sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL("dashboard.html")) return false;
+    if (message?.type === PREFIX + "libraryRead" && location.hostname === "www.bilibili.com") {
+      randomFeedLibrary.read(message.request).then(data => sendResponse({ data }), error => sendResponse({ error: error.message }));
+      return true;
+    }
     if (message?.type === PREFIX + "detect") {
       sendResponse({ uid: getAccountUid() });
     } else if (message?.type === PREFIX + "watchLaterReady") {

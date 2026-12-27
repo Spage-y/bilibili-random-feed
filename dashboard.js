@@ -19,7 +19,10 @@ let visibleCards = new Map();
 let previousWindow = "";
 let manualAccount = false;
 let ownsDashboard = false;
-let preferences = { mode: "video" };
+let preferences = { mode: "video", scope: "uploads", listKey: "" };
+let library = { account: "", lists: [] };
+let listStates = new Map();
+let savingCatalog = false;
 let toastTimer;
 let managerGeneration = 0;
 let sourceGeneration = 0;
@@ -48,6 +51,7 @@ function showPanel(panel) {
   if (panel === "creatorPanel" || panel === "excludedPanel") {
     renderCreatorManager().catch(error => showToast(error.message));
   }
+  if (panel === "libraryManagerPanel") renderLibraryManager();
   if (panel === "syncPanel") renderSourceStates().catch(error => showToast(error.message));
 }
 
@@ -88,10 +92,11 @@ function setStatus(text, done = 0, total = 1) {
   $("progress").value = Math.min(done, Math.max(1, total));
 }
 
-const syncButtons = ["following", "uploads", "all", "retryFailed", "retryWarnings", "verifyUpdated", "updateAll", "refreshAll", "detect"];
+const syncButtons = ["following", "uploads", "all", "retryFailed", "retryWarnings", "verifyUpdated", "updateAll", "refreshAll", "detect", "readLibrary", "readManagerLibrary", "syncLibrary"];
 
 function setRunning(running) {
   for (const id of syncButtons) $(id).disabled = running;
+  $("syncLibrary").disabled = running || !library.lists.length;
   $("cancel").disabled = !running;
   $("cancel").hidden = !running;
   $("syncMore").open = false;
@@ -106,7 +111,8 @@ function setRunning(running) {
 }
 
 function setReady(ready) {
-  for (const id of [...syncButtons, "videoMode", "creatorMode", "scrollFab", "brandHome", "loadMore", "manageOpen", "exportBackup", "exportUids", "restoreBackup", "exportRecovery", "emptySync", "enableAll", "disableAll"]) $(id).disabled = !ready;
+  for (const id of [...syncButtons, "allSource", "uploadSource", "modeToggle", "librarySource", "videoMode", "creatorMode", "scrollFab", "brandHome", "loadMore", "manageOpen", "exportBackup", "exportUids", "restoreBackup", "exportRecovery", "emptySync", "enableAll", "disableAll"]) $(id).disabled = !ready;
+  $("syncLibrary").disabled = !ready || !library.lists.length;
 }
 
 function checkCancelled(signal) {
@@ -134,7 +140,7 @@ async function askTab(tabId, type, options = {}) {
     return await Promise.race([
       chrome.tabs.sendMessage(tabId, { type: prefix + type, ...options }),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("B站页面未及时响应")), type === "watchLater" ? 15000 : 6000);
+        timer = setTimeout(() => reject(new Error("B站页面未及时响应")), ["watchLater", "libraryRead"].includes(type) ? 15000 : 6000);
       })
     ]);
   } finally { clearTimeout(timer); }
@@ -167,14 +173,170 @@ async function claimDashboard() {
 }
 
 async function refreshCounts() {
-  const [creators, videos] = await Promise.all([countRecords("creators"), countRecords("videos")]);
-  $("creatorCount").textContent = String(creators);
+  const [creators, videos] = await Promise.all([readAll("creators"), countRecords("videos")]);
+  $("creatorCount").textContent = String(creators.filter(creator => !creator.libraryOnly).length);
   $("videoCount").textContent = String(videos);
 }
 
+function enabledLists() {
+  return library.lists.filter(list => list.recommendEnabled !== false);
+}
+
+function feedOptions() {
+  return {
+    ...preferences, mode: preferences.scope === "uploads" ? preferences.mode : "video",
+    listKeys: new Set(enabledLists().map(list => list.key))
+  };
+}
+
+function showSourceMenu(panel = "") {
+  for (const [id, trigger] of [["modePanel", "modeToggle"], ["libraryPanel", "librarySource"]]) {
+    $(id).hidden = id !== panel;
+    $(trigger).setAttribute("aria-expanded", String(id === panel));
+  }
+}
+
 function renderFeedOptions() {
+  for (const [id, scope] of [["allSource", "all"], ["uploadSource", "uploads"], ["librarySource", "library"]]) {
+    $(id).setAttribute("aria-pressed", String(preferences.scope === scope));
+  }
+  $("uploadSource").parentElement?.classList.toggle("active", preferences.scope === "uploads");
   $("videoMode").setAttribute("aria-pressed", String(preferences.mode === "video"));
   $("creatorMode").setAttribute("aria-pressed", String(preferences.mode === "creator"));
+  $("modeToggle").title = preferences.mode === "creator" ? "UP 主随机" : "视频随机";
+  renderLibrary();
+}
+
+function selectedLists() {
+  return library.lists.filter(list => !preferences.listKey || list.key === preferences.listKey);
+}
+
+function renderLibraryManager() {
+  const rows = $("libraryRows");
+  const scrollTop = $("libraryTable").scrollTop;
+  rows.replaceChildren();
+  const total = library.lists.length;
+  $("librarySearch").hidden = !total;
+  $("readManagerLibrary").hidden = Boolean(total);
+  if (!total) {
+    $("libraryTable").hidden = true;
+    $("librarySummary").textContent = "登录 B 站后，读取你创建和订阅的收藏夹与合集。";
+    return;
+  }
+  const query = $("librarySearch").value.trim().toLowerCase();
+  const visible = library.lists.filter(list => list.title.toLowerCase().includes(query));
+  const summary = "参与推荐 " + enabledLists().length + "/" + total + " 个列表";
+  $("librarySummary").textContent = visible.length
+    ? summary + " · 取消勾选后仍会同步。视频有其他启用的来源时，仍可推荐。"
+    : "没有匹配的收藏夹或合集";
+  $("libraryTable").hidden = !visible.length;
+  for (const list of visible) {
+    const row = document.createElement("tr");
+    const type = list.created ? "自建收藏夹" : list.kind === "collection" ? "订阅合集" : "订阅收藏夹";
+    const state = listStates.get(list.key);
+    const status = state?.status === "complete" ? "已同步" : stateLabel(state);
+    const cell = document.createElement("td");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = list.recommendEnabled !== false;
+    checkbox.disabled = savingCatalog;
+    checkbox.setAttribute("aria-label", list.title + " · " + type + " · 参与推荐");
+    row.className = checkbox.checked ? "" : "paused";
+    checkbox.addEventListener("change", async () => {
+      try {
+        await changeListRecommendation(list.key, checkbox.checked);
+      } catch (error) {
+        checkbox.checked = list.recommendEnabled !== false;
+        showToast(error.message);
+      }
+    });
+    cell.append(checkbox);
+    row.append(textCell(list.title), textCell(type), textCell(list.count ?? "—"), textCell(status), cell);
+    rows.append(row);
+  }
+  $("libraryTable").scrollTop = scrollTop;
+}
+
+async function changeListRecommendation(key, enabled) {
+  const list = library.lists.find(item => item.key === key);
+  if (!list || (list.recommendEnabled !== false) === enabled) return;
+  const lists = library.lists.map(item => item.key === key ? { ...item, recommendEnabled: enabled } : item);
+  await saveCatalog({ ...library, lists }, !enabled);
+  if (!enabled) showToast("已暂停推荐《" + list.title + "》，可在合集管理中恢复");
+}
+
+async function saveCatalog(next, preserveFeed = false) {
+  if (restoring || savingCatalog) throw new Error("正在保存数据，请稍后重试");
+  savingCatalog = true;
+  try {
+    await writeMeta("libraryCatalog", next);
+    library = next;
+    const listKey = enabledLists().some(list => list.key === preferences.listKey) ? preferences.listKey : "";
+    if (preferences.listKey !== listKey) await changePreferences({ listKey });
+    else if (preferences.scope === "uploads") renderLibrary();
+    else if (preserveFeed) {
+      feed.setListKeys(feedOptions().listKeys);
+      renderLibrary();
+      reconcileSuppressedCards();
+    } else await resetFeed();
+  } finally {
+    savingCatalog = false;
+    if (currentPanel === "libraryManagerPanel") renderLibraryManager();
+  }
+}
+
+function renderLibrary() {
+  const root = $("libraryLists");
+  root.replaceChildren();
+  $("syncLibrary").disabled = Boolean(controller) || !library.lists.length;
+  $("syncLibrary").textContent = preferences.listKey ? "同步所选" : "同步全部列表";
+  $("readLibrary").textContent = library.lists.length ? "刷新列表" : "读取我的列表";
+  const selected = selectedLists();
+  const active = preferences.listKey ? selected[0]?.title : "全部收藏与合集";
+  $("librarySource").title = active || "收藏与合集";
+  $("libraryHint").textContent = library.lists.length
+    ? (active || "全部收藏与合集") + " · 选择列表后同步"
+    : "登录 B 站后，读取你创建和订阅的列表。";
+  if (!library.lists.length) return;
+  function option(key, title, count, status, paused = false) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.title = title;
+    button.disabled = paused;
+    button.setAttribute("aria-pressed", String(preferences.listKey === key));
+    const name = document.createElement("span");
+    name.textContent = title;
+    const info = document.createElement("span");
+    info.textContent = [count, status].filter(value => value != null && value !== "").join(" · ");
+    button.append(name, info);
+    button.addEventListener("click", () => {
+      const chosen = key ? [key] : library.lists.map(list => list.key);
+      if (chosen.every(id => isFinished(listStates.get(id)))) showSourceMenu();
+      changePreferences({ scope: "library", listKey: key }).catch(error => showToast(error.message));
+    });
+    root.append(button);
+  }
+  option("", "全部收藏与合集", enabledLists().length + " 个参与推荐", "");
+  for (const created of [true, false]) {
+    const group = library.lists.filter(list => list.created === created);
+    if (!group.length) continue;
+    const heading = document.createElement("h3");
+    heading.textContent = created ? "我创建的收藏夹" : "我追的合集 / 收藏夹";
+    root.append(heading);
+    for (const list of group) {
+      const state = listStates.get(list.key);
+      const status = state?.status === "complete" ? "已同步" : stateLabel(state);
+      const type = created ? "" : list.kind === "collection" ? "合集" : "收藏夹";
+      const paused = list.recommendEnabled === false;
+      option(list.key, list.title, list.count, [type, paused ? "暂停推荐" : status].filter(Boolean).join(" · "), paused);
+    }
+  }
+}
+
+function coverUrl(value) {
+  if (typeof value !== "string") return "";
+  const url = value.trim().replace(/^(?:http:)?\/\//i, "https://");
+  return /^https:\/\/([a-z0-9-]+\.)*hdslb\.com\//i.test(url) ? url : "";
 }
 
 function makeVideoCard(video) {
@@ -193,7 +355,8 @@ function makeVideoCard(video) {
   placeholder.className = "cover-placeholder";
   placeholder.textContent = "暂无封面";
   cover.append(placeholder);
-  if (typeof video.cover === "string" && /^https:\/\/([a-z0-9-]+\.)*hdslb\.com\//i.test(video.cover)) {
+  const src = coverUrl(video.cover);
+  if (src) {
     const image = new Image();
     image.alt = "";
     image.loading = "lazy";
@@ -201,7 +364,7 @@ function makeVideoCard(video) {
     image.referrerPolicy = "no-referrer";
     image.onload = () => { placeholder.hidden = true; };
     image.onerror = () => { image.remove(); };
-    image.src = video.cover;
+    image.src = src;
     cover.append(image);
   }
   if (video.duration) {
@@ -247,7 +410,7 @@ function makeCardMenu(video) {
     if (danger) button.className = "danger";
     button.addEventListener("click", () => {
       details.open = false;
-      Promise.resolve().then(action).catch(error => showToast(error.message || String(error)));
+      return Promise.resolve().then(action).catch(error => showToast(error.message || String(error)));
     });
     return button;
   }
@@ -256,9 +419,28 @@ function makeCardMenu(video) {
     menuItem("不再推送此视频", () => changeVideoRecommendation(video.bvid, false), true),
     menuItem("不再推送该 UP 主", () => changeCreatorRecommendation(video.uid, false), true)
   );
+  const sources = document.createElement("div");
+  sources.className = "card-list-options";
+  list.append(sources);
   details.append(summary, list);
   details.addEventListener("toggle", () => {
     if (!details.open) return;
+    sources.replaceChildren();
+    const keys = feed.videos.get(video.bvid)?.sources || [];
+    const matches = library.lists.filter(item => keys.includes(item.key) && feed.includesList(item.key));
+    sources.hidden = !matches.length;
+    for (const item of matches) {
+      const label = item.kind === "collection" ? "暂停推荐此合集" : "暂停推荐此收藏夹";
+      const button = menuItem(label, () => changeListRecommendation(item.key, false), true);
+      button.title = item.title;
+      button.setAttribute("aria-label", label + " · " + item.title);
+      if (matches.length > 1) {
+        const name = document.createElement("span");
+        name.textContent = item.title;
+        button.append(name);
+      }
+      sources.append(button);
+    }
     for (const other of $("videos").querySelectorAll(".card-menu[open]")) if (other !== details) other.open = false;
   });
   return details;
@@ -303,6 +485,21 @@ function updateFeedTail() {
   $("empty").hidden = !empty;
   $("emptyText").textContent = feed.videos.size ? "当前已没有可推荐的视频，可重新随机或恢复屏蔽设置。" : "同步首批 UP 主投稿后，视频会出现在这里。";
   $("emptySync").hidden = feed.videos.size > 0;
+  if (empty && preferences.scope === "uploads" && !feed.countByUid.size) {
+    $("emptyText").textContent = "导入关注列表或指定 UP 主后，同步投稿即可开始浏览。";
+    $("emptySync").hidden = false;
+  }
+  if (empty && preferences.scope === "library") {
+    const synced = selectedLists().some(list => list.recommendEnabled !== false && isFinished(listStates.get(list.key)));
+    $("emptyText").textContent = synced ? "当前列表暂无可推荐的视频，可切换列表或检查屏蔽设置。"
+      : library.lists.length ? "点击顶部「收藏与合集」，选择列表并同步。" : "点击顶部「收藏与合集」，读取我的列表。";
+    $("emptySync").hidden = true;
+  }
+  if (empty && preferences.scope !== "uploads" && library.lists.length && !enabledLists().length
+      && (preferences.scope === "library" || !feed.countByUid.size)) {
+    $("emptyText").textContent = "所有收藏夹和合集都已暂停推荐，可在「管理中心 → 合集管理」重新勾选。";
+    $("emptySync").hidden = true;
+  }
   $("feedTail").hidden = empty;
   const canLoad = feed.canLoad();
   $("loadMore").hidden = !canLoad;
@@ -336,7 +533,7 @@ async function resetFeed() {
   displayedRecords = [];
   visibleCards.clear();
   previousWindow = "";
-  feed.reset(preferences);
+  feed.reset(feedOptions());
   renderFeedOptions();
   window.scrollTo({ top: 0, behavior: "instant" });
   renderVideoWindow(true);
@@ -347,8 +544,7 @@ async function resetFeed() {
 async function changePreferences(changes) {
   if (restoring) throw new Error("正在恢复备份，请稍后操作");
   preferences = { ...preferences, ...changes };
-  await writeMeta("feedPreferences", preferences);
-  await resetFeed();
+  await Promise.all([writeMeta("feedPreferences", preferences), resetFeed()]);
 }
 
 const SCROLL_FAB_TOP_THRESHOLD = 40;
@@ -388,7 +584,8 @@ function reconcileSuppressedCards() {
 async function changeCreatorRecommendation(uid, enabled) {
   if (restoring) throw new Error("正在恢复备份，请稍后操作");
   uid = normalizeUid(uid);
-  await writeRecords("creators", [{ uid, recommendEnabled: enabled }]);
+  const author = [...feed.videos.values()].find(video => video.uid === uid);
+  await writeRecords("creators", [{ uid, recommendEnabled: enabled, libraryOnly: true, name: author?.author }]);
   feed.setCreatorEnabled(uid, enabled);
   reconcileSuppressedCards();
   if (managerDialog.open) await renderCreatorManager();
@@ -397,7 +594,7 @@ async function changeCreatorRecommendation(uid, enabled) {
 
 async function changeAllCreatorRecommendations(enabled) {
   if (restoring) throw new Error("正在恢复备份，请稍后操作");
-  const creators = await readAll("creators");
+  const creators = (await readAll("creators")).filter(creator => !creator.libraryOnly);
   await writeRecords("creators", creators.map(creator => ({ uid: creator.uid, recommendEnabled: enabled })));
   feed.setCreatorsEnabled(creators.map(creator => creator.uid), enabled);
   reconcileSuppressedCards();
@@ -442,9 +639,10 @@ async function renderCreatorManager(knownCreators, knownStates) {
   const countByUid = feed.countByUid;
   const stateByUid = new Map(states.filter(state => state.kind === "uploads").map(state => [String(state.uid), normalizeCheckpoint(state)]));
   const origins = creatorOrigins(creators, states);
+  const imported = creators.filter(creator => !creator.libraryOnly);
   const search = $("creatorSearch").value.trim().toLowerCase();
   const creatorName = creator => typeof creator.name === "string" && creator.name ? creator.name : String(creator.uid);
-  const visible = creators.filter(creator => !search || `${creatorName(creator)} ${creator.uid}`.toLowerCase().includes(search));
+  const visible = creators.filter(creator => !creator.libraryOnly && (!search || `${creatorName(creator)} ${creator.uid}`.toLowerCase().includes(search)));
   const statusOrder = { error: 0, paused: 1, partial: 1, running: 1, warning: 3, updated: 3, complete: 4 };
   const nameOrder = (a, b) => creatorName(a).localeCompare(creatorName(b), "zh-CN");
   const sorters = {
@@ -455,7 +653,7 @@ async function renderCreatorManager(knownCreators, knownStates) {
       - (stateByUid.get(String(a.uid))?.lastCompleteAt ?? stateByUid.get(String(a.uid))?.updatedAt ?? 0)
   };
   visible.sort((a, b) => sorters[$("creatorSort").value](a, b) || nameOrder(a, b));
-  $("managerSummary").textContent = `参与推荐 ${creators.filter(creator => !feed.disabledCreators.has(String(creator.uid))).length}/${creators.length} 位 UP 主 · 已收录 ${feed.videos.size} 个视频`;
+  $("managerSummary").textContent = `参与推荐 ${imported.filter(creator => !feed.disabledCreators.has(String(creator.uid))).length}/${imported.length} 位 UP 主 · 已收录 ${feed.videos.size} 个视频`;
   const rows = $("creatorRows");
   const scrollBox = rows.closest(".manager-table-wrap");
   const scrollTop = scrollBox.scrollTop;
@@ -510,7 +708,7 @@ async function renderCreatorManager(knownCreators, knownStates) {
   }
   if (!visible.length) {
     const row = document.createElement("tr");
-    const cell = textCell(creators.length ? "没有匹配的 UP 主" : "请先导入关注列表或同步指定 UP 主");
+    const cell = textCell(imported.length ? "没有匹配的 UP 主" : "请先导入关注列表或同步指定 UP 主");
     cell.colSpan = 8;
     row.append(cell);
     rows.append(row);
@@ -608,9 +806,10 @@ async function addToWatchLater(bvid) {
   }
 }
 
-async function ingestFeed(records, unavailable = []) {
-  feed.addVideos(records.map(video => ({ ...video, unavailable: false })));
-  if (unavailable.length) {
+async function ingestFeed(records, unavailable = [], key, removedSources = []) {
+  feed.addVideos(records.map(video => ({ ...video, sources: [key], unavailable: false })));
+  feed.replaceSources(removedSources);
+  if (unavailable.length || removedSources.length) {
     feed.markUnavailable(unavailable);
     reconcileSuppressedCards();
   }
@@ -725,9 +924,13 @@ async function waitForPage(tabId, kind, uid, page, previousFingerprint, signal) 
 
 async function renderSourceStates() {
   const generation = ++sourceGeneration;
-  const [rawStates, creators] = await Promise.all([readAll("syncStates"), readAll("creators")]);
+  const [rawStates, allCreators] = await Promise.all([readAll("syncStates"), readAll("creators")]);
+  const creators = allCreators.filter(creator => !creator.libraryOnly);
   if (generation !== sourceGeneration) return;
   const states = rawStates.map(normalizeCheckpoint);
+  listStates = new Map(states.filter(state => state.kind === "folder" || state.kind === "collection").map(state => [state.key, state]));
+  renderLibrary();
+  if (currentPanel === "libraryManagerPanel") renderLibraryManager();
   const byUid = new Map(creators.map(creator => [String(creator.uid), typeof creator.name === "string" ? creator.name : creator.uid]));
   const uploads = states.filter(state => state.kind === "uploads");
   const completed = uploads.filter(state => state.status === "complete").length;
@@ -746,8 +949,10 @@ async function renderSourceStates() {
   rows.replaceChildren();
   for (const state of states.sort((a, b) => b.updatedAt - a.updatedAt)) {
     const row = document.createElement("tr");
-    const label = state.kind === "following" ? `关注列表 · ${state.uid}` : byUid.get(String(state.uid)) || `UID ${state.uid}`;
-    const pages = `${state.scannedPages}/${state.pages ?? "?"}`;
+    const label = listStates.has(state.key) ? (library.lists.find(list => list.key === state.key)?.title || "收藏与合集")
+      : state.kind === "following" ? `关注列表 · ${state.uid}` : byUid.get(String(state.uid)) || `UID ${state.uid}`;
+    const pages = listStates.has(state.key) && !isFinished(state) ? state.scannedPages + "/?"
+      : `${state.scannedPages}/${state.pages ?? "?"}`;
     const cells = [label, pages, `${state.ids.length}/${state.total ?? "?"}`, stateLabel(state), state.reason];
     for (const [index, value] of cells.entries()) {
       const td = textCell(value);
@@ -756,7 +961,7 @@ async function renderSourceStates() {
     }
     rows.append(row);
   }
-  if (managerDialog.open) await renderCreatorManager(creators, states);
+  if (managerDialog.open) await renderCreatorManager(allCreators, states);
 }
 
 async function advancePage(tabId, kind, uid, data, signal) {
@@ -805,10 +1010,11 @@ async function syncPages(source, signal, label, previous, mode = "resume") {
       const reused = incrementalIds(next, data.records);
       const finished = reused !== null || next.scannedPages === next.pages;
       const saved = finished ? finishCheckpoint(next, "", reused) : next;
-      const unavailable = await commitPage(saved, data.records).catch(error => { throw Object.assign(error, { global: true }); });
+      const removedSources = [];
+      const unavailable = await commitPage(saved, data.records, removedSources).catch(error => { throw Object.assign(error, { global: true }); });
       checkpoint = saved;
       if (kind === "videos") {
-        try { await ingestFeed(data.records, unavailable); }
+        try { await ingestFeed(data.records, unavailable, saved.key, removedSources); }
         catch (error) { log(`推荐预览更新失败：${error.message}`); }
       }
       const message = `${label} · ${page}/${checkpoint.pages} 页 · ${reused ? "含历史共" : "本轮"} ${checkpoint.ids.length}/${checkpoint.total ?? "?"} 条`;
@@ -861,8 +1067,10 @@ async function runJob(task) {
     const result = await withWriteLock(() => task(job.signal));
     setStatus(result || "同步完成", 1, 1);
     log(result || "同步完成");
+    if (!managerDialog.open && task === readCatalog) showToast(result);
   } catch (error) {
     setStatus(`同步结束：${error.message || error}`);
+    if (!managerDialog.open && task === readCatalog) showToast(error.message || String(error));
     log(`同步结束：${error.message || error}`);
   } finally {
     controller = null;
@@ -870,6 +1078,7 @@ async function runJob(task) {
     setRunning(false);
     await refreshCounts();
     await renderSourceStates();
+    updateFeedTail();
   }
 }
 
@@ -913,8 +1122,131 @@ async function syncUploads(uids, signal, mode = "resume", manual = false) {
   return `${summary()}。`;
 }
 
+async function readLibraryPage(tabId, request, signal) {
+  const deadline = Date.now() + 25000;
+  while (true) {
+    checkCancelled(signal);
+    let response;
+    try {
+      response = await askTab(tabId, "libraryRead", { request });
+    } catch (error) {
+      if (Date.now() >= deadline || !/receiving end|connection|message port/i.test(error.message)) throw error;
+      await sleep(700, signal);
+      continue;
+    }
+    checkCancelled(signal);
+    if (!response?.data) throw new Error(response?.error || "无法读取 B 站列表，请刷新 B 站页面后重试");
+    return response.data;
+  }
+}
+
+async function withLibraryPage(signal, task) {
+  const tab = await openTemporary("home");
+  try {
+    const read = request => readLibraryPage(tab.id, request, signal);
+    const { account } = await read({ kind: "account", page: 1 });
+    return await task(read, account);
+  } finally {
+    await closeTemporary(tab.id);
+  }
+}
+
+async function readCatalog(signal) {
+  return withLibraryPage(signal, async (read, account) => {
+    const lists = new Map();
+    const created = await read({ kind: "created", account, page: 1 });
+    if (created.total !== null && created.lists.length < created.total) throw new Error("自建收藏夹列表未读取完整");
+    for (const item of created.lists) lists.set(item.key, item);
+    const seen = new Set();
+    for (let page = 1; ; page++) {
+      const data = await read({ kind: "collected", account, page });
+      for (const item of data.lists) {
+        if (seen.has(item.key)) throw new Error("订阅列表分页重复，请稍后重试");
+        seen.add(item.key);
+        if (!lists.has(item.key)) lists.set(item.key, item);
+      }
+      if (data.total !== null && seen.size >= data.total) break;
+      if (!data.lists.length) {
+        if (data.total !== null && seen.size < data.total) throw new Error("订阅列表未读取完整");
+        break;
+      }
+      if (data.total === null && data.lists.length < 20) break;
+      await sleep(900, signal);
+    }
+    const paused = new Set(library.lists.filter(list => list.recommendEnabled === false).map(list => list.key));
+    for (const list of lists.values()) {
+      if (paused.has(list.key)) list.recommendEnabled = false;
+    }
+    await saveCatalog({ account, lists: [...lists.values()] });
+    return "已读取 " + lists.size + " 个收藏夹和合集";
+  });
+}
+
+async function syncList(list, read, signal) {
+  const previous = listStates.get(list.key);
+  let state = createCheckpoint({ kind: list.kind, id: list.id }, previous);
+  const previousIds = state.lastCompleteIds || [];
+  activeSourceKey = list.key;
+  let offset = 0;
+  const fingerprints = new Set();
+  try {
+    await writeCheckpoint(state).catch(error => { throw Object.assign(error, { global: true }); });
+    for (let page = 1; ; page++) {
+      const data = await read({ ...list, page, offset });
+      if (fingerprints.has(data.fingerprint) || (data.more && !data.size)) {
+        throw new Error("列表分页重复或缺少数据，请稍后重试");
+      }
+      fingerprints.add(data.fingerprint);
+      offset += data.size;
+      const next = acceptPage(state, { ...data, page, pages: data.more ? page + 1 : page });
+      const saved = data.more ? next : finishCheckpoint(next);
+      const removedSources = [];
+      const unavailable = await commitPage(saved, data.records, removedSources, previousIds)
+        .catch(error => { throw Object.assign(error, { global: true }); });
+      state = saved;
+      await ingestFeed(data.records, unavailable, state.key, removedSources);
+      setStatus(list.title + " · 已收录 " + state.ids.length + "/" + (state.total ?? "?") + " 条", offset, state.total ?? offset);
+      await refreshCounts();
+      if (!data.more) break;
+      await sleep(1200, signal);
+    }
+  } catch (error) {
+    const pause = globalFailure(error) || /-101|-352|-412|HTTP 429|HTTP 403|登录/.test(error.message);
+    if (!isFinished(state)) {
+      state = finishCheckpoint(state, signal.aborted ? "同步已停止" : error.message, null, pause);
+      await writeCheckpoint(state);
+    }
+    if (signal.aborted || pause || isFinished(state)) throw error;
+  } finally {
+    activeSourceKey = null;
+    listStates.set(list.key, state);
+    log(list.title + " · " + stateLabel(state) + " · " + state.reason);
+  }
+  return state;
+}
+
+async function syncLibrary(signal) {
+  const selected = selectedLists();
+  if (!selected.length) throw new Error("请先读取我的列表");
+  return withLibraryPage(signal, async (read, account) => {
+    if (account !== library.account) throw new Error("登录账号已变化，请先刷新收藏与合集列表");
+    let completed = 0, warnings = 0, failed = 0, consecutive = 0;
+    for (const list of selected) {
+      checkCancelled(signal);
+      const state = await syncList(list, read, signal);
+      if (state.status === "complete") completed++;
+      else if (state.status === "warning") warnings++;
+      else failed++;
+      consecutive = isFinished(state) ? 0 : consecutive + 1;
+      if (consecutive >= 3) throw new Error("连续三个列表读取失败，已暂停同步");
+      if (list !== selected.at(-1)) await sleep(1200, signal);
+    }
+    return "收藏与合集 · 已完成 " + completed + " 个，数量差异 " + warnings + " 个，失败 " + failed + " 个";
+  });
+}
+
 async function syncImported(signal, mode = "smart") {
-  const creators = await readAll("creators");
+  const creators = (await readAll("creators")).filter(creator => !creator.libraryOnly);
   if (!creators.length) throw new Error("请先导入关注列表或输入 UP 主 UID。");
   const uids = creators.map(creator => creator.uid);
   if (mode === "smart") {
@@ -1037,6 +1369,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.launcherEnabled) $("launcherEnabled").checked = changes.launcherEnabled.newValue !== false;
 });
 document.addEventListener("click", event => {
+  if (!event.target.closest(".source-switch")) showSourceMenu();
   if (!event.target.closest("#syncMore")) $("syncMore").open = false;
   if (!event.target.closest(".card-menu")) {
     for (const menu of $("videos").querySelectorAll(".card-menu[open]")) menu.open = false;
@@ -1044,12 +1377,36 @@ document.addEventListener("click", event => {
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
+    if (!$("modePanel").hidden) $("modeToggle").focus();
+    if (!$("libraryPanel").hidden) $("librarySource").focus();
+    showSourceMenu();
     $("syncMore").open = false;
     for (const menu of $("videos").querySelectorAll(".card-menu[open]")) menu.open = false;
   }
 });
-$("videoMode").addEventListener("click", () => changePreferences({ mode: "video" }).catch(error => log(error.message)));
-$("creatorMode").addEventListener("click", () => changePreferences({ mode: "creator" }).catch(error => log(error.message)));
+function selectSource(scope, mode = preferences.mode) {
+  showSourceMenu();
+  return changePreferences({ scope, mode }).catch(error => showToast(error.message));
+}
+
+$("allSource").addEventListener("click", () => selectSource("all"));
+$("uploadSource").addEventListener("click", () => selectSource("uploads"));
+$("modeToggle").addEventListener("click", () => showSourceMenu($("modePanel").hidden ? "modePanel" : ""));
+$("videoMode").addEventListener("click", () => selectSource("uploads", "video"));
+$("creatorMode").addEventListener("click", () => selectSource("uploads", "creator"));
+$("librarySource").addEventListener("click", () => {
+  const opening = $("libraryPanel").hidden;
+  showSourceMenu(opening ? "libraryPanel" : "");
+  if (opening && preferences.scope !== "library") changePreferences({ scope: "library" }).catch(error => showToast(error.message));
+});
+$("librarySearch").addEventListener("input", renderLibraryManager);
+$("readManagerLibrary").addEventListener("click", () => runJob(readCatalog));
+$("readLibrary").addEventListener("click", () => runJob(readCatalog));
+$("syncLibrary").addEventListener("click", () => {
+  showSourceMenu();
+  openSync();
+  return runJob(syncLibrary);
+});
 $("scrollFab").addEventListener("click", () => {
   if (fabScrolled) {
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1090,6 +1447,7 @@ $("exportRecovery").addEventListener("click", () => downloadRecovery().catch(err
 $("cancel").addEventListener("click", () => controller?.abort());
 
 updateThemeButton();
+showSourceMenu();
 setReady(false);
 try {
   if (!await claimDashboard()) {
@@ -1097,9 +1455,14 @@ try {
     $("emptyText").textContent = "另一个推荐页正在运行。请切换到原推荐页，或关闭原页面后刷新本页。";
     $("emptySync").hidden = true;
   } else {
-    const [videos, history, creators, savedPreferences] = await Promise.all([readAll("videos"), readAll("history"), readAll("creators"), readMeta("feedPreferences")]);
-    preferences = { mode: savedPreferences?.mode === "creator" ? "creator" : "video" };
-    feed = new RandomFeed(videos, history, { ...preferences, disabledCreators: creators.filter(creator => creator.recommendEnabled === false).map(creator => creator.uid) });
+    const [videos, history, creators, savedPreferences, savedLibrary] = await Promise.all([readAll("videos"), readAll("history"), readAll("creators"), readMeta("feedPreferences"), readMeta("libraryCatalog")]);
+    if (savedLibrary?.lists) library = savedLibrary;
+    preferences = {
+      mode: savedPreferences?.mode === "creator" ? "creator" : "video",
+      scope: ["all", "library"].includes(savedPreferences?.scope) ? savedPreferences.scope : "uploads",
+      listKey: enabledLists().some(list => list.key === savedPreferences?.listKey) ? savedPreferences.listKey : ""
+    };
+    feed = new RandomFeed(videos, history, { ...feedOptions(), disabledCreators: creators.filter(creator => creator.recommendEnabled === false).map(creator => creator.uid) });
     renderFeedOptions();
     await refreshCounts();
     await renderSourceStates();

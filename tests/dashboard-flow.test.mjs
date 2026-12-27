@@ -35,7 +35,7 @@ function page(uid, number, pages, total, ids) {
     records: ids.map(bvid => ({ uid, bvid, title: bvid })), fingerprint: ids.join("|") };
 }
 
-async function harness(fixtures, initialStates = [], { account = "100", duplicate = false } = {}) {
+async function harness(fixtures, initialStates = [], { account = "100", duplicate = false, libraryRead, meta = new Map(), videos = [] } = {}) {
   const ids = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
   const elements = new Map(ids.map(id => [id, new Element()]));
   elements.get("creatorSort").value = "name";
@@ -60,7 +60,7 @@ async function harness(fixtures, initialStates = [], { account = "100", duplicat
   class TestDate extends Date { static now() { return simulatedTime += 1000; } }
   const db = {
     creators: new Map(Object.keys(fixtures).map(uid => [uid, { uid }])),
-    videos: new Map(), history: new Map(),
+    videos: new Map(videos.map(row => [row.bvid, row])), history: new Map(),
     syncStates: new Map(initialStates.map(state => [state.key, state]))
   };
   for (const state of initialStates) {
@@ -76,11 +76,13 @@ async function harness(fixtures, initialStates = [], { account = "100", duplicat
     db.syncStates.set(state.key, structuredClone(state));
   }
   const env = {
+    Image: Element,
     ...sync, ...backup, RandomFeed, FEED_BATCH_SIZE, feedWindow,
     writeRecords, writeCheckpoint,
     readAll: async name => structuredClone([...db[name].values()]),
     countRecords: async name => db[name].size,
-    writeMeta: async () => {}, readMeta: async () => ({}),
+    writeMeta: async (key, value) => meta.set(key, structuredClone(value)),
+    readMeta: async key => structuredClone(meta.get(key)),
     commitPage: async (state, records) => {
       commits.push([state.uid, state.scannedPages]);
       for (const row of records) db.videos.set(row.bvid, structuredClone(row));
@@ -129,6 +131,7 @@ async function harness(fixtures, initialStates = [], { account = "100", duplicat
         remove: async id => { tabs.delete(id); },
         sendMessage: async (id, message) => {
           const tab = tabs.get(id);
+          if (message.type.endsWith("libraryRead")) return { data: libraryRead(message.request) };
           if (message.type.endsWith("detect")) return { uid: account };
           const fixture = fixtures[tab.uid] || [];
           if (message.type.endsWith("advance")) {
@@ -146,11 +149,29 @@ async function harness(fixtures, initialStates = [], { account = "100", duplicat
     window: win, innerWidth: 1200, innerHeight: 800
   };
   const fn = new AsyncFunction(...Object.keys(env),
-    code + "\nreturn { syncPages, syncUploads, syncImported, runJob, parseUids, showPanel, renderCreatorManager, openManager, updateScrollFab, detectAccount, renderVideoWindow, loadMore };");
+    code + "\nreturn { syncPages, syncUploads, syncImported, runJob, parseUids, showPanel, renderCreatorManager, openManager, updateScrollFab, detectAccount, renderVideoWindow, loadMore, makeVideoCard };");
   const app = await fn(...Object.values(env));
   assert.equal(elements.get("manageOpen").disabled, duplicate, "dashboard initialization must respect exclusive ownership");
   return { app, db, opened, commits, elements, win };
 }
+
+test("cached Bilibili covers use HTTPS and reject untrusted sources", async () => {
+  const { app } = await harness({});
+  const video = { bvid: "BV1234567890", title: "示例", uid: "20" };
+  const path = "i2.hdslb.com/bfs/archive/demo.jpg";
+  for (const prefix of ["http://", "https://", "//"]) {
+    const card = app.makeVideoCard({ ...video, cover: prefix + path });
+    const [placeholder, image] = card.children[0].children;
+    assert.equal(image.src, "https://" + path);
+    image.onload();
+    assert.equal(placeholder.hidden, true);
+  }
+  for (const cover of ["", "https://hdslb.com.example.com/a.jpg", "http://hdslb.com@evil.org/a.jpg",
+    "//evil.org/a.jpg", "javascript:alert(1)", "data:image/png;base64,AAAA"]) {
+    const card = app.makeVideoCard({ ...video, cover });
+    assert.equal(card.children[0].children.length, 1);
+  }
+});
 
 test("dashboard bulk sync persists a warning, continues after a failed UP and completes the next UP", async () => {
   const fixture = {
@@ -227,7 +248,7 @@ test("dashboard restarts a changed profile instead of mixing old and new page fi
 });
 
 
-test("management window switches among four panels and renders imported creators", async () => {
+test("management window switches among five panels and renders imported creators", async () => {
   const { app, elements } = await harness({ "61": [], "62": [] });
   app.openManager();
   assert.equal(elements.get("manageDialog").open, true);
@@ -237,8 +258,12 @@ test("management window switches among four panels and renders imported creators
   assert.equal(elements.get("syncPanel").hidden, true);
   assert.equal(elements.get("creatorPanel").hidden, false);
   assert.equal(elements.get("creatorRows").children.length, 2);
-  app.showPanel("excludedPanel");
+  app.showPanel("libraryManagerPanel");
   assert.equal(elements.get("creatorPanel").hidden, true);
+  assert.equal(elements.get("libraryManagerPanel").hidden, false);
+  assert.equal(elements.get("readManagerLibrary").hidden, false);
+  app.showPanel("excludedPanel");
+  assert.equal(elements.get("libraryManagerPanel").hidden, true);
   assert.equal(elements.get("excludedPanel").hidden, false);
   app.showPanel("settingsPanel");
   assert.equal(elements.get("excludedPanel").hidden, true);
@@ -329,4 +354,170 @@ test("a completed temporary page redirected outside granted hosts pauses the que
   await app.runJob(signal => app.syncImported(signal));
   assert.deepEqual(opened, ["121"]);
   assert.match(elements.get("status").textContent, /未授权域名/);
+});
+
+
+test("source buttons open only their own menu, switch modes and isolate a selected list", async () => {
+  const list = { kind: "folder", key: "folder:5", id: "5", title: "建模", created: true, count: 2, owner: "100", ownerName: "" };
+  const other = { ...list, kind: "collection", key: "collection:6", id: "6", title: "教程", created: false };
+  const requests = [];
+  const libraryRead = request => {
+    requests.push(request.kind);
+    if (request.kind === "account") return { account: "100" };
+    if (request.kind === "created") return { lists: [list], total: 1 };
+    if (request.kind === "collected") return { lists: [other], total: 1 };
+    const bvid = request.page === 1 ? "BV001" : "BV002";
+    return { records: [{ bvid, uid: "20", title: bvid }], total: 2, size: 1, fingerprint: bvid, more: request.page === 1 };
+  };
+  const { app, elements, db } = await harness({ "10": [] }, [{ key: "uploads:10", uid: "10", ids: ["BV003"] }], { libraryRead });
+  const click = id => elements.get(id).handlers.click();
+  const shown = () => elements.get("videos").children.map(card => card.dataset.bvid).sort();
+  click("modeToggle");
+  assert.equal(elements.get("modePanel").hidden, false);
+  await click("creatorMode");
+  assert.equal(elements.get("modePanel").hidden, true);
+  assert.equal(elements.get("creatorMode").attributes["aria-pressed"], "true");
+  click("librarySource");
+  assert.equal(elements.get("libraryPanel").hidden, false);
+  await click("readLibrary");
+  assert.equal(elements.get("syncLibrary").disabled, false);
+  const listButton = elements.get("libraryLists").children.find(node => node.title === "建模");
+  await listButton.handlers.click();
+  await click("syncLibrary");
+  elements.get("manageDialog").close();
+  await app.loadMore();
+  assert.deepEqual(requests, ["account", "created", "collected", "account", "folder", "folder"]);
+  assert.equal(db.syncStates.get("folder:5").status, "complete");
+  assert.deepEqual(shown(), ["BV001", "BV002"]);
+  assert.equal(db.creators.has("20"), false);
+  await click("allSource");
+  assert.deepEqual(shown(), ["BV001", "BV002", "BV003"]);
+  await click("uploadSource");
+  assert.deepEqual(shown(), ["BV003"]);
+  assert.equal(elements.get("creatorMode").attributes["aria-pressed"], "true");
+});
+
+test("list management pauses only the selected source and preserves settings across refresh and reload", async () => {
+  const folder = { key: "folder:5", kind: "folder", id: "5", title: "建模", created: true, count: 2, owner: "100", ownerName: "" };
+  const subscription = { ...folder, key: "folder:6", id: "6", title: "英语", created: false };
+  const collection = { ...folder, key: "collection:5", kind: "collection", title: "教程", created: false };
+  const meta = new Map([
+    ["libraryCatalog", { account: "100", lists: [folder, subscription, collection] }],
+    ["feedPreferences", { scope: "library", listKey: folder.key, mode: "video" }]
+  ]);
+  const videos = [
+    { bvid: "BV1", sources: [folder.key] },
+    { bvid: "BV2", sources: [folder.key, collection.key] },
+    { bvid: "BV3", sources: [subscription.key] },
+    { bvid: "BV4", sources: [folder.key, "uploads:10"] }
+  ].map(video => ({ ...video, uid: "10", title: video.bvid }));
+  const libraryRead = request => {
+    if (request.kind === "account") return { account: "100" };
+    if (request.kind === "created") return { lists: [{ ...folder, title: "建模练习" }], total: 1 };
+    return { lists: [subscription, collection], total: 2 };
+  };
+  const { app, elements, db } = await harness({}, [], { meta, videos, libraryRead });
+  const rows = () => elements.get("libraryRows").children;
+  const shown = () => elements.get("videos").children.map(card => card.dataset.bvid).sort();
+  const toggle = async (index, checked) => {
+    const box = rows()[index].children[4].children[0];
+    box.checked = checked;
+    await box.handlers.change();
+  };
+  app.openManager();
+  app.showPanel("libraryManagerPanel");
+  assert.deepEqual(rows().map(row => row.children[1].textContent), ["自建收藏夹", "订阅收藏夹", "订阅合集"]);
+  assert.ok(rows().every(row => row.children[4].children[0].checked));
+  assert.deepEqual(shown(), ["BV1", "BV2", "BV4"]);
+  const search = elements.get("librarySearch");
+  search.value = "建模";
+  search.handlers.input();
+  assert.equal(rows().length, 1);
+  await toggle(0, false);
+  assert.equal(meta.get("feedPreferences").listKey, "");
+  assert.deepEqual(shown(), ["BV2", "BV3"]);
+  assert.equal(db.videos.size, 4);
+  assert.equal(elements.get("libraryLists").children.find(node => node.title === "建模").disabled, true);
+  search.value = "";
+  search.handlers.input();
+  await toggle(1, false);
+  await elements.get("readLibrary").handlers.click();
+  assert.deepEqual(shown(), ["BV2"]);
+  assert.equal(meta.get("libraryCatalog").lists[0].title, "建模练习");
+  assert.equal(meta.get("libraryCatalog").lists[0].recommendEnabled, false);
+  await elements.get("allSource").handlers.click();
+  assert.deepEqual(shown(), ["BV2", "BV4"]);
+  const reopened = await harness({}, [], { meta, videos });
+  assert.deepEqual(reopened.elements.get("videos").children.map(card => card.dataset.bvid).sort(), ["BV2", "BV4"]);
+  await toggle(2, false);
+  assert.deepEqual(shown(), ["BV4"]);
+  await elements.get("librarySource").handlers.click();
+  assert.deepEqual(shown(), []);
+  assert.match(elements.get("emptyText").textContent, /合集管理/);
+  await toggle(0, true);
+  assert.deepEqual(shown(), ["BV1", "BV2", "BV4"]);
+
+  const originalSet = meta.set;
+  meta.set = () => { throw new Error("模拟写入失败"); };
+  await toggle(0, false);
+  meta.set = originalSet;
+  assert.equal(rows()[0].children[4].children[0].checked, true);
+  assert.equal(elements.get("toast").textContent, "模拟写入失败");
+  assert.deepEqual(shown(), ["BV1", "BV2", "BV4"]);
+});
+
+test("card actions follow the current source and pause only the chosen list", async () => {
+  const folder = { key: "folder:5", id: "5", kind: "folder", title: "练习", created: true };
+  const collection = { key: "collection:5", id: "5", kind: "collection", title: "教程", created: false };
+  const paused = { ...folder, key: "folder:6", id: "6", title: "已暂停", recommendEnabled: false };
+  const meta = new Map([
+    ["libraryCatalog", { account: "100", lists: [folder, collection, paused] }],
+    ["feedPreferences", { scope: "all", mode: "video", listKey: "" }]
+  ]);
+  const videos = [
+    { bvid: "BV1", sources: ["uploads:10"] },
+    { bvid: "BV2", sources: [folder.key, collection.key, paused.key, "uploads:10"] },
+    { bvid: "BV3", sources: [folder.key] },
+    { bvid: "BV4", sources: [collection.key] }
+  ].map(video => ({ ...video, uid: "10", title: video.bvid }));
+  const { elements, app, win, db } = await harness({}, [], { meta, videos });
+  const cards = () => elements.get("videos").children;
+  const menu = bvid => {
+    const card = cards().find(item => item.dataset.bvid === bvid);
+    const details = card.children[2].children[1].children[0];
+    details.open = true;
+    details.handlers.toggle();
+    return details.children[1].children;
+  };
+  const actions = bvid => menu(bvid)[3].children;
+  const select = title => elements.get("libraryLists").children.find(node => node.title === title).handlers.click();
+  assert.deepEqual(menu("BV1").slice(0, 3).map(item => item.textContent),
+    ["加入 B站稍后再看", "不再推送此视频", "不再推送该 UP 主"]);
+  assert.equal(actions("BV1").length, 0);
+  assert.deepEqual(actions("BV2").map(button => button.children[0].textContent), ["练习", "教程"]);
+  assert.equal(actions("BV3")[0].textContent, "暂停推荐此收藏夹");
+  assert.equal(actions("BV4")[0].textContent, "暂停推荐此合集");
+  await elements.get("uploadSource").handlers.click();
+  assert.equal(actions("BV2").length, 0);
+  await select("教程");
+  assert.deepEqual(actions("BV2").map(button => button.textContent), ["暂停推荐此合集"]);
+  await select("练习");
+  assert.deepEqual(actions("BV2").map(button => button.textContent), ["暂停推荐此收藏夹"]);
+  await elements.get("allSource").handlers.click();
+  const scrollCalls = win.calls.length;
+  await actions("BV2")[1].handlers.click();
+  assert.equal(win.calls.length, scrollCalls);
+  assert.deepEqual(cards().map(card => card.dataset.bvid).sort(), ["BV1", "BV2", "BV3"]);
+  assert.deepEqual(actions("BV2").map(button => button.textContent), ["暂停推荐此收藏夹"]);
+  assert.equal(meta.get("libraryCatalog").lists[1].recommendEnabled, false);
+  assert.equal(db.videos.size, 4);
+  app.openManager();
+  app.showPanel("libraryManagerPanel");
+  const rows = elements.get("libraryRows").children;
+  assert.deepEqual(rows.map(row => row.children[4].children[0].checked), [true, false, false]);
+  elements.get("manageDialog").close();
+  await select("练习");
+  await actions("BV3")[0].handlers.click();
+  assert.equal(meta.get("feedPreferences").listKey, "");
+  assert.equal(elements.get("empty").hidden, false);
 });

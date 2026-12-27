@@ -49,3 +49,21 @@ test("restore rejects malformed fields and inconsistent checkpoint references be
   assert.throws(() => validateBackup({ ...base, data: { ...base.data, syncStates: [{ ...uploads, pageFingerprints: {} }] } }));
   assert.throws(() => validateBackup({ ...base, settings: { launcherPosition: { edge: "left", offset: 10 } } }));
 });
+
+
+test("the selected list and its checkpoint survive backup validation without becoming a creator", () => {
+  const list = { kind: "collection", id: "5", key: "collection:5", title: "教程", owner: "1", ownerName: "作者", count: 1, created: false };
+  const state = finishCheckpoint(acceptPage(createCheckpoint({ kind: list.kind, id: list.id }), {
+    page: 1, pages: 1, total: 1, records: [{ bvid: "BV1" }], fingerprint: "BV1"
+  }));
+  const data = { creators: [], videos: [{ uid: "1", bvid: "BV1", title: "test", sources: [list.key] }],
+    syncStates: [state], history: [], meta: [["libraryCatalog", { account: "100", lists: [list] }],
+      ["feedPreferences", { scope: "library", listKey: list.key, mode: "video" }]] };
+  const backup = { format: "bilibili-random-feed-backup", version: 1, data };
+  assert.doesNotThrow(() => validateBackup(JSON.parse(JSON.stringify(backup))));
+  list.recommendEnabled = false;
+  assert.doesNotThrow(() => validateBackup(JSON.parse(JSON.stringify(backup))));
+  list.recommendEnabled = "false";
+  assert.throws(() => validateBackup(backup), /收藏列表/);
+  assert.equal(exportUids("all", [{ uid: "1", libraryOnly: true }], [state]), "");
+});

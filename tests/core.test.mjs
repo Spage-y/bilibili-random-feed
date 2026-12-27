@@ -194,3 +194,21 @@ test("unavailable videos are never recommended but reappearing records can retur
   feed.reset();
   assert.deepEqual(feed.nextBatch().map(video => video.bvid), ["BV2"]);
 });
+
+
+test("all sources use a single BV pool and the collection selector respects global suppression", () => {
+  const feed = new RandomFeed([
+    { bvid: "BV1", uid: "1", sources: ["uploads:1", "folder:5"] },
+    { bvid: "BV2", uid: "2", sources: ["collection:6"] },
+    { bvid: "BV3", uid: "3", sources: ["folder:5"] }
+  ], [], { listKeys: new Set(["folder:5", "collection:6"]) });
+  const shown = () => feed.nextBatch().map(item => item.bvid).sort();
+  assert.deepEqual(shown(), ["BV1", "BV2", "BV3"]);
+  feed.reset({ scope: "uploads" });
+  assert.deepEqual(shown(), ["BV1"]);
+  feed.reset({ scope: "library", listKey: "folder:5" });
+  assert.deepEqual(shown(), ["BV1", "BV3"]);
+  feed.setCreatorEnabled("1", false);
+  feed.reset({ scope: "all" });
+  assert.deepEqual(shown(), ["BV2", "BV3"]);
+});

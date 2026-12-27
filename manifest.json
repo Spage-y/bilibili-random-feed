@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "minimum_chrome_version": "102",
   "name": "B站历史视频随机推荐 · 数据验证版",
-  "version": "0.4.1",
-  "version_name": "0.4.1 · 稳定性与安全修复",
-  "description": "随机浏览关注 UP 主的历史投稿，支持同步恢复、增量更新与本地数据备份。",
+  "version": "0.4.5",
+  "version_name": "0.4.5 · 按来源暂停推荐",
+  "description": "随机浏览关注投稿、收藏夹和订阅合集中的 B 站视频。",
   "permissions": [
     "storage"
   ],
@@ -33,6 +33,7 @@
       "js": [
         "watch-later.js",
         "launcher.js",
+        "library.js",
         "content.js"
       ],
       "run_at": "document_idle"

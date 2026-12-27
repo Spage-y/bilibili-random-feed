@@ -1,10 +1,14 @@
 export const FEED_BATCH_SIZE = 24;
 
+function fromUploads(video) {
+  return !video.sources?.length ? !video.unavailable : video.sources.some(key => key.startsWith("uploads:"));
+}
+
 export class RandomFeed {
   constructor(videos = [], history = [], options = {}) {
     this.videos = new Map();
     this.history = new Map(history.filter(record => record.excluded).map(record => [record.bvid, record]));
-    this.options = { mode: options.mode || "video" };
+    this.options = { mode: "video", scope: "all", ...options };
     this.disabledCreators = new Set((options.disabledCreators || []).map(String));
     this.random = options.random || Math.random;
     this.cycleSeen = new Set();
@@ -13,10 +17,19 @@ export class RandomFeed {
     this.addVideos(videos);
   }
 
+  includesList(key) {
+    const { scope, listKeys, listKey } = this.options;
+    return scope !== "uploads" && listKeys?.has(key) && (scope === "all" || !listKey || listKey === key);
+  }
+
   eligible(id) {
-    return !this.videos.get(id)?.unavailable
-      && !this.disabledCreators.has(String(this.videos.get(id)?.uid))
-      && !this.history.get(id)?.excluded;
+    const video = this.videos.get(id);
+    if (!video || video.unavailable || this.disabledCreators.has(String(video.uid)) || this.history.get(id)?.excluded) return false;
+    const sources = video.sources || [];
+    const uploads = fromUploads(video);
+    if (this.options.scope === "uploads") return uploads;
+    if (this.options.scope === "all" && uploads) return true;
+    return sources.some(key => this.includesList(key));
   }
 
   addToQueue(id) {
@@ -48,24 +61,39 @@ export class RandomFeed {
     this.rebuild();
   }
 
+  updateVideo(record, replace = false) {
+    const prior = this.videos.get(record.bvid);
+    const next = { ...prior, ...record };
+    if (!replace && prior && record.sources) {
+      const previous = prior.unavailable ? [] : prior.sources?.length ? prior.sources : ["uploads:" + prior.uid];
+      next.sources = [...new Set([...previous, ...record.sources])];
+    }
+    const oldUid = prior && fromUploads(prior) ? String(prior.uid) : null;
+    const uid = fromUploads(next) ? String(next.uid) : null;
+    if (oldUid !== uid) {
+      if (oldUid !== null && this.countByUid.has(oldUid)) {
+        const remaining = this.countByUid.get(oldUid) - 1;
+        if (remaining) this.countByUid.set(oldUid, remaining);
+        else this.countByUid.delete(oldUid);
+      }
+      if (uid !== null) this.countByUid.set(uid, (this.countByUid.get(uid) || 0) + 1);
+    }
+    this.videos.set(record.bvid, next);
+    return Boolean(prior && (prior.uid !== next.uid || (!prior.unavailable && next.unavailable)));
+  }
+
   addVideos(records) {
     let rebuild = false;
     for (const record of records) {
-      const prior = this.videos.get(record.bvid);
-      const uid = String(record.uid ?? prior?.uid ?? "");
-      if (!prior || String(prior.uid ?? "") !== uid) {
-        if (prior) {
-          const oldUid = String(prior.uid ?? "");
-          this.countByUid.set(oldUid, this.countByUid.get(oldUid) - 1);
-          rebuild = true;
-        }
-        this.countByUid.set(uid, (this.countByUid.get(uid) || 0) + 1);
-      }
-      if (prior && Boolean(prior.unavailable) !== Boolean(record.unavailable ?? prior.unavailable)) rebuild = true;
-      this.videos.set(record.bvid, { ...prior, ...record });
+      if (this.updateVideo(record)) rebuild = true;
       this.addToQueue(record.bvid);
     }
     if (rebuild) this.rebuild();
+  }
+
+  replaceSources(records) {
+    for (const record of records) this.updateVideo(record, true);
+    if (records.length) this.rebuild();
   }
 
   markUnavailable(ids) {
@@ -78,6 +106,11 @@ export class RandomFeed {
       }
     }
     if (changed) this.rebuild();
+  }
+
+  setListKeys(keys) {
+    this.options.listKeys = keys;
+    this.rebuild();
   }
 
   setCreatorEnabled(uid, enabled) {

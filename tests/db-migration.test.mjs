@@ -195,3 +195,20 @@ test("only a complete full upload scan marks missing ordinary videos unavailable
   await mock.context.commitPage({ ...state, ids: ["BV_MISSING", "BV_EXISTING"] }, [{ uid: "100", bvid: "BV_MISSING", title: "restored" }]);
   assert.equal(mock.stores.get("videos").get("BV_MISSING").unavailable, false);
 });
+
+
+test("list synchronization keeps overlapping memberships and removes only vanished list entries", async () => {
+  const mock = mockedDatabase();
+  mock.request.onupgradeneeded();
+  installTransactions(mock);
+  mock.request.onsuccess();
+  const list = { kind: "folder", id: "5", key: "folder:5", status: "complete", pages: 1, scannedPages: 1, updatedAt: 123 };
+  const shared = { bvid: "BV_EXISTING", uid: "100", title: "shared" };
+  const unique = { bvid: "BV_UNIQUE", uid: "200", title: "unique" };
+  await mock.context.commitPage({ ...list, ids: [shared.bvid, unique.bvid] }, [shared, unique]);
+  assert.equal(mock.stores.get("creators").has("200"), false);
+  assert.deepEqual([...mock.stores.get("videos").get(shared.bvid).sources], ["uploads:100", "folder:5"]);
+  await mock.context.commitPage({ ...list, ids: [] }, [], [], [shared.bvid, unique.bvid]);
+  assert.deepEqual([...mock.stores.get("videos").get(shared.bvid).sources], ["uploads:100"]);
+  assert.equal(mock.stores.get("videos").get(unique.bvid).unavailable, true);
+});

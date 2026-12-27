@@ -15,6 +15,7 @@ export function creatorOrigins(creators, states) {
 }
 
 export function exportUids(scope, creators, states, account = "") {
+  creators = creators.filter(creator => !creator.libraryOnly);
   const normalized = states.map(normalizeCheckpoint);
   let uids;
   if (scope === "following") {
@@ -58,7 +59,7 @@ export function validateBackup(backup) {
     return seen;
   }
   const creatorIds = unique(data.creators, "uid", row => object(row) && uid(row.uid)
-    && optional(row.name, text) && optional(row.manual, bool) && optional(row.recommendEnabled, bool)
+    && optional(row.name, text) && optional(row.libraryOnly, bool) && optional(row.manual, bool) && optional(row.recommendEnabled, bool)
     && optional(row.followingAccounts, value => distinct(value, uid)), "UP 主");
   const videoIds = unique(data.videos, "bvid", row => object(row) && bvid(row.bvid) && uid(row.uid)
     && text(row.title) && ["author", "cover", "published", "duration", "url"].every(key => optional(row[key], text))
@@ -68,13 +69,15 @@ export function validateBackup(backup) {
     && ["excluded", "watched"].every(key => optional(row[key], bool))
     && ["excludedAt", "watchedAt", "recommendedAt"].every(key => optional(row[key], time)), "历史记录");
   unique(data.syncStates, "key", row => {
-    if (!object(row) || !uid(row.uid) || !["following", "uploads"].includes(row.kind)) return false;
+    if (!object(row)) return false;
+    const isList = ["folder", "collection"].includes(row.kind);
+    if (isList ? !uid(row.id) : !uid(row.uid) || !["following", "uploads"].includes(row.kind)) return false;
     const idCheck = row.kind === "following" ? uid : bvid;
     const existing = row.kind === "following" ? creatorIds : videoIds;
     const knownIds = value => distinct(value, id => idCheck(id) && existing.has(id));
     const pagesValid = row.pages === null ? row.scannedPages === 0
       : integer(row.pages) && row.pages > 0 && row.pages >= row.scannedPages;
-    if (row.key !== `${row.kind}:${row.uid}` || !knownIds(row.ids)
+    if (row.key !== `${row.kind}:${isList ? row.id : row.uid}` || !knownIds(row.ids)
         || !integer(row.scannedPages) || !pagesValid
         || !(row.total === null || integer(row.total)) || !integer(row.duplicateCount)
         || !["running", "complete", "updated", "warning", "partial", "error", "paused"].includes(row.status)
@@ -92,6 +95,18 @@ export function validateBackup(backup) {
   }, "同步进度");
   unique(data.meta, 0, row => Array.isArray(row) && row.length === 2 && typeof row[0] === "string"
     && (row[0] !== "feedPreferences" || object(row[1]) && optional(row[1].mode, mode => ["video", "creator"].includes(mode))), "设置");
+  const meta = new Map(data.meta);
+  const preferences = meta.get("feedPreferences");
+  if (preferences && (!optional(preferences.scope, value => ["all", "uploads", "library"].includes(value))
+      || !optional(preferences.listKey, text))) invalid("推荐范围");
+  const catalog = meta.get("libraryCatalog");
+  if (catalog !== undefined) {
+    if (!object(catalog) || !uid(catalog.account) || !Array.isArray(catalog.lists)) invalid("收藏列表");
+    unique(catalog.lists, "key", row => object(row) && ["folder", "collection"].includes(row.kind)
+      && uid(row.id) && row.key === row.kind + ":" + row.id && text(row.title) && bool(row.created)
+      && (row.count === null || integer(row.count)) && (row.owner === "" || uid(row.owner))
+      && text(row.ownerName) && optional(row.recommendEnabled, bool), "收藏列表");
+  }
   if (!optional(backup.settings, settings => object(settings)
       && optional(settings.theme, value => value === null || ["light", "dark"].includes(value))
       && optional(settings.launcherEnabled, bool)

@@ -5,6 +5,7 @@ export function normalizeUid(value) {
 }
 
 export function sourceKey(source) {
+  if (["folder", "collection"].includes(source.kind)) return source.kind + ":" + normalizeUid(source.id);
   const uid = normalizeUid(source.uid);
   if (!["uploads", "following"].includes(source.kind)) throw new Error("未知数据来源");
   return `${source.kind}:${uid}`;
@@ -29,8 +30,10 @@ export function normalizeCheckpoint(state) {
 
 export function createCheckpoint(source, previous, mode = "full") {
   previous = normalizeCheckpoint(previous);
-  const lastCompleteIds = previous?.kind === "following"
-    ? previous.lastCompleteIds ?? (isFinished(previous) ? previous.ids : undefined)
+  const list = ["folder", "collection"].includes(source.kind);
+  const lastCompleteIds = list && previous
+    ? [...new Set([...(previous.lastCompleteIds || []), ...previous.ids])]
+    : previous?.kind === "following" ? previous.lastCompleteIds ?? (isFinished(previous) ? previous.ids : undefined)
     : undefined;
   const lastCompleteAt = previous?.lastCompleteAt ?? (isFinished(previous) ? previous.updatedAt : undefined);
   const lastFullAt = previous?.lastFullAt ?? (isFinished(previous) ? previous.updatedAt : undefined);
@@ -79,7 +82,8 @@ export function acceptPage(state, result) {
   if (result.page !== nextPage || !Number.isSafeInteger(result.pages) || result.pages < nextPage) {
     throw new Error("分页页码与预期不一致");
   }
-  if (state.pages !== null && (state.pages !== result.pages || state.total !== result.total)) {
+  const list = ["folder", "collection"].includes(state.kind);
+  if (state.pages !== null && ((!list && state.pages !== result.pages) || state.total !== result.total)) {
     throw new Error("同步期间页面总量发生变化");
   }
   if (result.total !== null && (!Number.isSafeInteger(result.total) || result.total < 0)) {
@@ -154,7 +158,10 @@ export function finishCheckpoint(state, error, reusedIds = null, paused = false)
     delete result.baselineIds;
     if (traversed) result.lastFullAt = result.updatedAt;
     result.lastCompleteAt = result.updatedAt;
-    if (state.kind === "following") result.lastCompleteIds = ids;
+    if (state.kind === "following" || ["folder", "collection"].includes(state.kind)) {
+      result.lastCompleteIds = status === "warning" && state.kind !== "following"
+        ? [...new Set([...(state.lastCompleteIds || []), ...ids])] : ids;
+    }
   }
   return result;
 }
