@@ -58,7 +58,7 @@ export function validateBackup(backup) {
     }
     return seen;
   }
-  const creatorIds = unique(data.creators, "uid", row => object(row) && uid(row.uid)
+  unique(data.creators, "uid", row => object(row) && uid(row.uid)
     && optional(row.name, text) && optional(row.libraryOnly, bool) && optional(row.manual, bool) && optional(row.recommendEnabled, bool)
     && optional(row.followingAccounts, value => distinct(value, uid)), "UP 主");
   const videoIds = unique(data.videos, "bvid", row => object(row) && bvid(row.bvid) && uid(row.uid)
@@ -73,8 +73,9 @@ export function validateBackup(backup) {
     const isList = ["folder", "collection"].includes(row.kind);
     if (isList ? !uid(row.id) : !uid(row.uid) || !["following", "uploads"].includes(row.kind)) return false;
     const idCheck = row.kind === "following" ? uid : bvid;
-    const existing = row.kind === "following" ? creatorIds : videoIds;
-    const knownIds = value => distinct(value, id => idCheck(id) && existing.has(id));
+    // Following snapshots describe the source account, independently of local imports.
+    const existing = row.kind === "following" ? null : videoIds;
+    const knownIds = value => distinct(value, id => idCheck(id) && (!existing || existing.has(id)));
     const pagesValid = row.pages === null ? row.scannedPages === 0
       : integer(row.pages) && row.pages > 0 && row.pages >= row.scannedPages;
     if (row.key !== `${row.kind}:${isList ? row.id : row.uid}` || !knownIds(row.ids)

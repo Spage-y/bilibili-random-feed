@@ -65,6 +65,7 @@ async function harness(fixtures, initialStates = [], { account = "100", duplicat
   };
   for (const state of initialStates) {
     for (const bvid of state.ids) db.videos.set(bvid, { bvid, uid: state.uid, title: bvid });
+    for (const record of state.history || []) db.history.set(record.bvid, record);
   }
   async function writeRecords(name, records) {
     for (const record of records) {
@@ -81,6 +82,19 @@ async function harness(fixtures, initialStates = [], { account = "100", duplicat
     writeRecords, writeCheckpoint,
     readAll: async name => structuredClone([...db[name].values()]),
     countRecords: async name => db[name].size,
+    removeRecords: async ({ uid, bvid }) => {
+      const deleted = new Set();
+      if (uid) {
+        db.creators.delete(uid);
+        db.syncStates.delete("uploads:" + uid);
+        for (const video of db.videos.values()) if (video.uid === uid) deleted.add(video.bvid);
+      } else deleted.add(bvid);
+      for (const id of deleted) {
+        db.videos.delete(id);
+        db.history.delete(id);
+      }
+      return { deleted, retained: [] };
+    },
     writeMeta: async (key, value) => meta.set(key, structuredClone(value)),
     readMeta: async key => structuredClone(meta.get(key)),
     commitPage: async (state, records) => {
@@ -143,7 +157,10 @@ async function harness(fixtures, initialStates = [], { account = "100", duplicat
       }
     },
     location: { search: "" }, navigator: { onLine: true, locks: { request: async (name, _opts, task) => task(name.endsWith("-dashboard") && duplicate ? null : {}) } },
-    Date: TestDate, setTimeout: callback => { queueMicrotask(callback); return 1; },
+    Date: TestDate, setTimeout: (callback, delay) => {
+      if (delay !== 8000) queueMicrotask(callback);
+      return 1;
+    },
     clearTimeout() {}, requestAnimationFrame() {},
     IntersectionObserver: class { observe() {} },
     window: win, innerWidth: 1200, innerHeight: 800
@@ -520,4 +537,58 @@ test("card actions follow the current source and pause only the chosen list", as
   await actions("BV3")[0].handlers.click();
   assert.equal(meta.get("feedPreferences").listKey, "");
   assert.equal(elements.get("empty").hidden, false);
+});
+
+test("UP 管理里的移除按钮两步确认后清空该 UP 主的全部记录", async () => {
+  const { app, db, elements } = await harness({ "11": [page("11", 1, 1, 2, ["BV111", "BV112"])] });
+  await app.runJob(signal => app.syncUploads(["11"], signal));
+  assert.equal(db.videos.size, 2);
+  app.openManager();
+  app.showPanel("creatorPanel");
+  await app.renderCreatorManager();
+
+  const row = elements.get("creatorRows").children[0];
+  const remove = row.children.at(-1).children.at(-1);
+  assert.equal(remove.textContent, "移除");
+  remove.handlers.click();
+  assert.equal(remove.textContent, "确认移除？", "first click only arms");
+  remove.handlers.blur();
+  assert.equal(remove.textContent, "移除");
+  await app.runJob(async () => {
+    await remove.handlers.click();
+    await remove.handlers.click();
+    assert.equal(db.videos.size, 2);
+    assert.match(elements.get("toast").textContent, /同步进行中/);
+  });
+  const current = elements.get("creatorRows").children[0].children.at(-1).children.at(-1);
+  await current.handlers.click();
+  await current.handlers.click();
+
+  assert.equal(db.creators.size, 0);
+  assert.equal(db.videos.size, 0);
+  assert.equal(db.syncStates.size, 0);
+  assert.match(elements.get("toast").textContent, /已移除 UP 主 11/);
+  await app.runJob(signal => app.syncUploads(app.parseUids("11,11"), signal, "incremental", true));
+  assert.equal(db.creators.size, 1);
+  assert.equal(db.videos.size, 2);
+  assert.equal(elements.get("creatorCount").textContent, "1");
+});
+
+test("屏蔽管理里的移除按钮清掉单条视频及其屏蔽标记", async () => {
+  const { app, db, elements } = await harness({}, [
+    { key: "uploads:11", uid: "11", ids: ["BV111", "BV112"], history: [{ bvid: "BV112", excluded: true, excludedAt: 1 }] }
+  ]);
+  app.openManager();
+  app.showPanel("excludedPanel");
+  await app.renderCreatorManager();
+
+  const row = elements.get("excludedRows").children[0];
+  const remove = row.children.at(-1).children.at(-1);
+  remove.handlers.click();
+  remove.handlers.click();
+  for (let i = 0; i < 80; i++) await Promise.resolve();
+
+  assert.equal(db.videos.size, 1);
+  assert.equal(db.history.size, 0);
+  assert.match(elements.get("toast").textContent, /已移除该视频记录/);
 });

@@ -1,8 +1,8 @@
-# B站历史视频随机推荐
+﻿# B站历史视频随机推荐
 
 **简体中文** · [English](README.en.md)
 
-[下载 v0.4.5 安装包（ZIP）](https://github.com/Spage-y/bilibili-random-feed/releases/download/v0.4.5/bilibili-random-feed-v0.4.5.zip) · [安装与更新](#安装与更新) · [首次使用](#使用方法) · [收藏与合集](#收藏与合集) · [导出与备份](#导出与备份) · [发布说明](https://github.com/Spage-y/bilibili-random-feed/releases/tag/v0.4.5) · [版本记录](CHANGELOG.md)
+[下载 v0.4.6 安装包（ZIP）](https://github.com/Spage-y/bilibili-random-feed/releases/download/v0.4.6/bilibili-random-feed-v0.4.6.zip) · [安装与更新](#安装与更新) · [首次使用](#使用方法) · [收藏与合集](#收藏与合集) · [导出与备份](#导出与备份) · [发布说明](https://github.com/Spage-y/bilibili-random-feed/releases/tag/v0.4.6) · [版本记录](CHANGELOG.md)
 
 关注了很久的 UP 主，早年拍过什么？收藏过的教程、订阅过的合集，不特意去翻，可能很久都看不到。
 
@@ -10,7 +10,7 @@
 
 ![推荐页实拍，顶部选中「全部」，下方混排不同来源和年份的视频](docs/images/feed.jpg)
 
-支持桌面版 Chrome 和 Edge 102 及以上版本，使用 Manifest V3。界面为简体中文，视频信息保存在本地。扩展截图均使用 v0.4.5 和演示数据。
+支持桌面版 Chrome 和 Edge 102 及以上版本，使用 Manifest V3。界面为简体中文，视频信息保存在本地。扩展截图使用 v0.4.5 和演示数据。
 
 ## 安装与更新
 
@@ -18,12 +18,12 @@
 
 ### 1. 下载并解压
 
-[下载 v0.4.5 ZIP](https://github.com/Spage-y/bilibili-random-feed/releases/download/v0.4.5/bilibili-random-feed-v0.4.5.zip)，解压到准备长期保留的文件夹。也可以解压仓库源码直接使用，无需编译。
+[下载 v0.4.6 ZIP](https://github.com/Spage-y/bilibili-random-feed/releases/download/v0.4.6/bilibili-random-feed-v0.4.6.zip)，解压到准备长期保留的文件夹。也可以解压仓库源码直接使用，无需编译。
 
 先打开文件夹看一眼。**能直接看到 `manifest.json` 的这一层**，就是稍后要选的目录。
 
 ```text
-bilibili-random-feed-v0.4.5/    ← 选这个文件夹
+bilibili-random-feed-v0.4.6/    ← 选这个文件夹
 ├── manifest.json
 ├── dashboard.html
 ├── icons/
@@ -107,6 +107,8 @@ bilibili-random-feed-v0.4.5/    ← 选这个文件夹
 在「全部」或「收藏与合集」中，也能从卡片菜单暂停对应的收藏夹或合集。视频来自多个列表时，按名称选择要暂停的列表。「关注投稿」中只显示视频和 UP 主相关操作。
 
 - 想按 UP 主调整，打开「管理中心 → UP 主管理」，勾选或取消「参与推荐」。
+- 在「UP 主管理」或「屏蔽管理」点击「移除」，再确认一次。扩展会清理该 UP 主的本地导入记录、投稿同步进度和仅来自投稿的视频。收藏夹及合集里的视频仍可通过这些来源浏览。B 站关注关系不受影响，之后可重新导入关注列表或手动输入 UID。
+- 在「屏蔽管理」移除单条视频时，扩展会清理该视频及其屏蔽记录。再次同步相关来源时，可能重新收录该视频。
 - 想换主题，点推荐页右上角的月亮或太阳。长按网页悬浮球可以拖到其他边缘，也可以在「管理中心 → 设置与备份」中关闭它。
 
 ### 导出与备份
@@ -115,8 +117,8 @@ bilibili-random-feed-v0.4.5/    ← 选这个文件夹
 
 ![设置与备份面板，编号依次指向下载 TXT、下载 JSON 备份、恢复和自动备份入口](docs/images/backup.png)
 
-1. **导出 UID**　选择导出范围，点击「下载 TXT」。每行一个 UID，可以复制到「导入指定 UP 主」。
-2. **完整备份**　点击「下载 JSON 备份」。文件包含视频信息、UP 主、同步状态、列表推荐设置、屏蔽记录和外观设置，不包含视频媒体文件。
+1. **导出 UID**　选择导出范围，点击「下载 TXT」。每行一个 UID，可以复制到「导入指定 UP 主」。「全部已导入」和「尚未完成同步」按当前名单导出。「最近一次完成的关注列表」按上次读取的 B 站名单导出，可能包含已从插件移除的 UP 主。
+2. **完整备份**　点击「下载 JSON 备份」。文件包含视频信息、UP 主、同步状态、列表推荐设置、屏蔽记录和外观设置，不包含视频媒体文件。恢复时只按备份中的已导入名单恢复 UP 主。上次读取的关注名单和收藏视频的作者信息仍可能包含已移除的 UID。
 3. **恢复数据**　选择此前导出的 JSON，点击「恢复备份」。扩展会先校验文件，**确认后将替换当前数据库**。若需要恢复前的数据，可点击「下载上次恢复前的自动备份」，取得最近一次恢复前的快照。
 
 备份含个人关注和推荐设置，请妥善保管，避免上传到公开仓库或问题反馈中。

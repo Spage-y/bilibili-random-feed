@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "minimum_chrome_version": "102",
   "name": "B站历史视频随机推荐 · 数据验证版",
-  "version": "0.4.5",
-  "version_name": "0.4.5 · 按来源暂停推荐",
+  "version": "0.4.6",
+  "version_name": "0.4.6 · 新增移除 UP 主",
   "description": "随机浏览关注投稿、收藏夹和订阅合集中的 B 站视频。",
   "permissions": [
     "storage"

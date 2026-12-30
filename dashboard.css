@@ -195,6 +195,9 @@ pre { white-space: pre-wrap; overflow: auto; max-height: 130px; margin: 11px 0 0
 .manager-table input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px; cursor: pointer; }
 .row-button { border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; background: var(--surface); color: var(--text); font-size: 12px; white-space: nowrap; }
 .row-button:hover:not(:disabled) { background: var(--surface-muted); }
+.row-button + .row-button { margin-left: 6px; }
+.row-button.danger { color: var(--bad); }
+.row-button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 12%, var(--surface-muted)); }
 .excluded-section { margin-top: 19px; border-top: 1px solid var(--line); padding-top: 14px; }
 .excluded-section .manager-table-wrap { max-height: 200px; margin-top: 10px; }
 .excluded-table td:first-child { min-width: 220px; max-width: 450px; word-break: break-word; }

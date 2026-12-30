@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
+import { exportUids, validateBackup } from "../backup-core.mjs";
+import { createCheckpoint, acceptPage, finishCheckpoint } from "../sync-core.mjs";
 
 const dbCode = (await readFile(new URL("../db.js", import.meta.url), "utf8")).replace(/^export \{.*\};\s*$/m, "");
 const themeCode = await readFile(new URL("../theme.js", import.meta.url), "utf8");
@@ -122,7 +124,11 @@ function installTransactions(mock) {
           getAll: () => request([...store.values()]),
           getAllKeys: () => request([...store.keys()]),
           openCursor: () => cursorRequest(store, [...store.entries()]),
-          index: () => ({ openCursor: uid => cursorRequest(store, [...store.entries()].filter(([, row]) => row.uid === uid)) }),
+          index: () => ({
+            openCursor: uid => cursorRequest(store, [...store.entries()].filter(([, row]) => row.uid === uid)),
+            getAll: uid => request([...store.values()].filter(row => row.uid === uid))
+          }),
+          delete: key => store.delete(key),
           clear: () => store.clear(),
           put(record, key) {
             if (record?.bvid === "BV_FAIL") throw new Error("Simulated data write error");
@@ -211,4 +217,64 @@ test("list synchronization keeps overlapping memberships and removes only vanish
   await mock.context.commitPage({ ...list, ids: [] }, [], [], [shared.bvid, unique.bvid]);
   assert.deepEqual([...mock.stores.get("videos").get(shared.bvid).sources], ["uploads:100"]);
   assert.equal(mock.stores.get("videos").get(unique.bvid).unavailable, true);
+});
+
+test("removal preserves account snapshots and shared videos without restoring the creator from backup", async () => {
+  const mock = mockedDatabase();
+  mock.request.onupgradeneeded();
+  installTransactions(mock);
+  mock.request.onsuccess();
+  const db = mock.context;
+  const page = (source, records) => finishCheckpoint(acceptPage(createCheckpoint(source), {
+    page: 1, pages: 1, total: records.length, records, fingerprint: "page"
+  }));
+  const following = [{ uid: "100", name: "Old" }, { uid: "200", name: "Other" }];
+  const follow = page({ kind: "following", uid: "90" }, following);
+  await db.commitPage(follow, following);
+  const shared = { uid: "100", bvid: "BV_SHARED", title: "Shared" };
+  const upload = { uid: "100", bvid: "BV_EXISTING", title: "Upload" };
+  await db.commitPage(page({ kind: "uploads", uid: "100" }, [upload, shared]), [upload, shared]);
+  await db.commitPage(page({ kind: "folder", id: "5" }, [shared]), [shared]);
+  await db.commitPage(page({ kind: "collection", id: "6" }, [shared]), [shared]);
+  await db.writeRecords("history", [{ bvid: upload.bvid, excluded: true }, { bvid: shared.bvid, excluded: true }]);
+  const changes = await db.removeRecords({ uid: "100" });
+  assert.deepEqual([...changes.deleted], [upload.bvid]);
+  assert.deepEqual([...changes.retained[0].sources], ["folder:5", "collection:6"]);
+  const data = await db.exportDatabase();
+  assert.equal(data.creators.some(row => row.uid === "100"), false);
+  assert.equal(data.videos.length, 1);
+  assert.equal(data.history.length, 1);
+  assert.equal(data.history[0].bvid, shared.bvid);
+  assert.equal(data.syncStates.some(state => state.key === "uploads:100"), false);
+  for (const scope of ["all", "pending"]) {
+    assert.equal(exportUids(scope, data.creators, data.syncStates, "90"), "200");
+  }
+  assert.equal(exportUids("following", data.creators, data.syncStates, "90"), "100\r\n200");
+  const backup = validateBackup(JSON.parse(JSON.stringify({ format: "bilibili-random-feed-backup", version: 1, data })));
+  await db.restoreDatabase(backup.data);
+  assert.equal(mock.stores.get("creators").has("100"), false);
+  await db.commitPage(follow, following);
+  await db.commitPage(follow, following);
+  assert.equal(mock.stores.get("creators").size, 2);
+  assert.equal(mock.stores.get("creators").get("100").libraryOnly, false);
+  await db.commitPage(page({ kind: "uploads", uid: "100" }, [shared]), [shared]);
+  assert.equal(mock.stores.get("videos").size, 1);
+  assert.deepEqual([...mock.stores.get("videos").get(shared.bvid).sources], ["folder:5", "collection:6", "uploads:100"]);
+  await db.removeRecords({ bvid: shared.bvid });
+  const after = await db.exportDatabase();
+  assert.deepEqual([...after.syncStates].map(state => state.key), ["following:90"]);
+  validateBackup({ format: "bilibili-random-feed-backup", version: 1, data: after });
+});
+
+test("a failed shared video update rolls back creator removal and its upload checkpoint", async () => {
+  const mock = mockedDatabase();
+  mock.request.onupgradeneeded();
+  mock.stores.get("videos").set("BV_FAIL", { bvid: "BV_FAIL", uid: "100", sources: ["uploads:100", "folder:3"] });
+  mock.stores.get("syncStates").set("uploads:100", { key: "uploads:100", kind: "uploads", ids: ["BV_EXISTING"] });
+  installTransactions(mock);
+  mock.request.onsuccess();
+  await assert.rejects(mock.context.removeRecords({ uid: "100" }), /Simulated data write error/);
+  assert.equal(mock.stores.get("creators").has("100"), true);
+  assert.equal(mock.stores.get("videos").size, 2);
+  assert.equal(mock.stores.get("syncStates").has("uploads:100"), true);
 });

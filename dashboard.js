@@ -1,4 +1,4 @@
-import { writeRecords, readAll, countRecords, writeMeta, readMeta, writeCheckpoint, commitPage, exportDatabase, restoreDatabase, exportRecoveryDatabase } from "./db.js";
+import { writeRecords, readAll, countRecords, writeMeta, readMeta, writeCheckpoint, commitPage, exportDatabase, restoreDatabase, exportRecoveryDatabase, removeRecords } from "./db.js";
 import { RandomFeed, FEED_BATCH_SIZE } from "./feed-core.mjs";
 import { feedWindow } from "./feed-window.mjs";
 import { createCheckpoint, resumeCheckpoint, acceptPage, finishCheckpoint, pendingSources, normalizeUid, normalizeCheckpoint, matchesSavedPage, incrementalIds, isFinished, sourceKey } from "./sync-core.mjs";
@@ -10,6 +10,7 @@ const managerDialog = $("manageDialog");
 let controller = null;
 let activeSourceKey = null;
 let restoring = false;
+let changingImports = false;
 let currentPanel = "syncPanel";
 let logs = [];
 let feed;
@@ -107,7 +108,7 @@ function setRunning(running) {
   }
   $("syncIndicator").hidden = !running;
   $("restoreBackup").disabled = running;
-  for (const button of $("creatorRows").querySelectorAll(".sync-creator")) button.disabled = running;
+  for (const button of managerDialog.querySelectorAll(".sync-creator, .change-import")) button.disabled = running;
 }
 
 function setReady(ready) {
@@ -582,7 +583,7 @@ function reconcileSuppressedCards() {
 }
 
 async function changeCreatorRecommendation(uid, enabled) {
-  if (restoring) throw new Error("正在恢复备份，请稍后操作");
+  if (restoring || changingImports) throw new Error("正在修改本地数据，请稍后操作");
   uid = normalizeUid(uid);
   const author = [...feed.videos.values()].find(video => video.uid === uid);
   await writeRecords("creators", [{ uid, recommendEnabled: enabled, libraryOnly: true, name: author?.author }]);
@@ -593,7 +594,7 @@ async function changeCreatorRecommendation(uid, enabled) {
 }
 
 async function changeAllCreatorRecommendations(enabled) {
-  if (restoring) throw new Error("正在恢复备份，请稍后操作");
+  if (restoring || changingImports) throw new Error("正在修改本地数据，请稍后操作");
   const creators = (await readAll("creators")).filter(creator => !creator.libraryOnly);
   await writeRecords("creators", creators.map(creator => ({ uid: creator.uid, recommendEnabled: enabled })));
   feed.setCreatorsEnabled(creators.map(creator => creator.uid), enabled);
@@ -603,13 +604,69 @@ async function changeAllCreatorRecommendations(enabled) {
 }
 
 async function changeVideoRecommendation(bvid, enabled) {
-  if (restoring) throw new Error("正在恢复备份，请稍后操作");
+  if (restoring || changingImports) throw new Error("正在修改本地数据，请稍后操作");
   const excluded = !enabled;
   await writeRecords("history", [{ bvid, excluded, excludedAt: excluded ? Date.now() : null }]);
   feed.setVideoExcluded(bvid, excluded);
   reconcileSuppressedCards();
   if (managerDialog.open) await renderCreatorManager();
   showToast(enabled ? "已恢复此视频的推荐" : "已设为不再推送，可在屏蔽管理中恢复");
+}
+
+function makeRemoveButton(label, confirmLabel, onConfirm) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "row-button danger change-import";
+  button.textContent = label;
+  button.disabled = Boolean(controller);
+  let timer;
+  const reset = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    button.textContent = label;
+  };
+  button.addEventListener("blur", reset);
+  button.addEventListener("click", async () => {
+    if (!timer) {
+      button.textContent = confirmLabel;
+      timer = setTimeout(reset, 8000);
+      return;
+    }
+    reset();
+    button.disabled = true;
+    try { await onConfirm(); }
+    catch (error) { showToast(error.message); }
+    finally { button.disabled = Boolean(controller); }
+  });
+  return button;
+}
+
+async function changeImports(task) {
+  if (controller) throw new Error("同步进行中，请先停止同步");
+  if (restoring || changingImports) throw new Error("正在修改本地数据，请稍后操作");
+  changingImports = true;
+  try {
+    await withWriteLock(task);
+    reconcileSuppressedCards();
+    await refreshCounts();
+    await renderSourceStates();
+  } finally {
+    changingImports = false;
+  }
+}
+
+async function removeCreator(uid) {
+  uid = normalizeUid(uid);
+  await changeImports(async () => {
+    const changes = await removeRecords({ uid });
+    feed.applyRemoval(changes, uid);
+  });
+  showToast(`已移除 UP 主 ${uid}，可再次导入。`);
+}
+
+async function removeVideoRecord(bvid) {
+  await changeImports(async () => feed.applyRemoval(await removeRecords({ bvid })));
+  showToast("已移除该视频记录");
 }
 
 function stateLabel(state) {
@@ -642,7 +699,7 @@ async function renderCreatorManager(knownCreators, knownStates) {
   const imported = creators.filter(creator => !creator.libraryOnly);
   const search = $("creatorSearch").value.trim().toLowerCase();
   const creatorName = creator => typeof creator.name === "string" && creator.name ? creator.name : String(creator.uid);
-  const visible = creators.filter(creator => !creator.libraryOnly && (!search || `${creatorName(creator)} ${creator.uid}`.toLowerCase().includes(search)));
+  const visible = imported.filter(creator => !search || `${creatorName(creator)} ${creator.uid}`.toLowerCase().includes(search));
   const statusOrder = { error: 0, paused: 1, partial: 1, running: 1, warning: 3, updated: 3, complete: 4 };
   const nameOrder = (a, b) => creatorName(a).localeCompare(creatorName(b), "zh-CN");
   const sorters = {
@@ -697,6 +754,7 @@ async function renderCreatorManager(knownCreators, knownStates) {
       runJob(signal => syncUploads([uid], signal, "full"));
     });
     actionCell.append(sync);
+    actionCell.append(makeRemoveButton("移除", "确认移除？", () => removeCreator(uid)));
     const origin = origins.get(uid);
     const tags = [origin?.accounts.size ? "关注" : "", origin?.manual ? "手动" : ""].filter(Boolean);
     const sourceCell = textCell(tags.join(" + ") || "旧版导入");
@@ -727,6 +785,7 @@ async function renderCreatorManager(knownCreators, knownStates) {
     restore.textContent = "恢复推荐";
     restore.addEventListener("click", () => changeCreatorRecommendation(creator.uid, true).catch(error => showToast(error.message)));
     action.append(restore);
+    action.append(makeRemoveButton("移除", "确认移除？", () => removeCreator(creator.uid)));
     row.append(textCell(creatorName(creator)), textCell(creator.uid), action);
     disabledRows.append(row);
   }
@@ -751,6 +810,7 @@ async function renderCreatorManager(knownCreators, knownStates) {
     restore.textContent = "恢复推荐";
     restore.addEventListener("click", () => changeVideoRecommendation(record.bvid, true).catch(error => showToast(error.message)));
     action.append(restore);
+    action.append(makeRemoveButton("移除", "确认移除？", () => removeVideoRecord(record.bvid)));
     row.append(textCell(video?.title || record.bvid), textCell(video?.author || video?.uid || ""), action);
     excludedRows.append(row);
   }
@@ -1058,7 +1118,7 @@ async function withWriteLock(task) {
 }
 
 async function runJob(task) {
-  if (!ownsDashboard || controller || restoring) return;
+  if (!ownsDashboard || controller || restoring || changingImports) return;
   const job = new AbortController();
   controller = job;
   setRunning(true);
@@ -1270,7 +1330,7 @@ function backupDate() {
 }
 
 async function downloadUidList() {
-  if (restoring) throw new Error("正在恢复备份，请稍后导出");
+  if (restoring || changingImports) throw new Error("正在修改本地数据，请稍后导出");
   const [creators, states] = await Promise.all([readAll("creators"), readAll("syncStates")]);
   const scope = $("uidScope").value;
   const text = exportUids(scope, creators, states, $("account").value.trim());
@@ -1280,7 +1340,7 @@ async function downloadUidList() {
 }
 
 async function downloadBackup() {
-  if (restoring) throw new Error("正在恢复备份，请稍后导出");
+  if (restoring || changingImports) throw new Error("正在修改本地数据，请稍后导出");
   const [data, launcher] = await Promise.all([exportDatabase(), chrome.storage.local.get(["launcherEnabled", "launcherPosition"])]);
   const backup = {
     format: "bilibili-random-feed-backup", version: 1, exportedAt: new Date().toISOString(),
@@ -1291,7 +1351,7 @@ async function downloadBackup() {
 }
 
 async function restoreBackup() {
-  if (!ownsDashboard || controller || restoring) return;
+  if (!ownsDashboard || controller || restoring || changingImports) return;
   const file = $("backupFile").files[0];
   if (!file) throw new Error("请先选择 JSON 备份文件");
   restoring = true;

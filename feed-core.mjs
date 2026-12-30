@@ -131,6 +131,24 @@ export class RandomFeed {
     this.rebuild();
   }
 
+  applyRemoval({ deleted, retained }, uid) {
+    for (const id of deleted) {
+      const video = this.videos.get(id);
+      if (video && fromUploads(video)) {
+        const key = String(video.uid);
+        const count = (this.countByUid.get(key) || 0) - 1;
+        if (count > 0) this.countByUid.set(key, count);
+        else this.countByUid.delete(key);
+      }
+      this.videos.delete(id);
+      this.history.delete(id);
+      this.cycleSeen.delete(id);
+    }
+    for (const video of retained) this.updateVideo(video, true);
+    if (uid) this.disabledCreators.delete(uid);
+    this.rebuild();
+  }
+
   canLoad() {
     return this.queued.size > 0;
   }

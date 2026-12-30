@@ -212,3 +212,40 @@ test("all sources use a single BV pool and the collection selector respects glob
   feed.reset({ scope: "all" });
   assert.deepEqual(shown(), ["BV2", "BV3"]);
 });
+
+test("removal drops upload-only videos and keeps the shared list membership", () => {
+  const feed = new RandomFeed([
+    { bvid: "A1", uid: "A" }, { bvid: "A2", uid: "A", sources: ["uploads:A", "folder:1"] },
+    { bvid: "B1", uid: "B" }, { bvid: "B2", uid: "B" },
+  ], [{ bvid: "B1", excluded: true, excludedAt: 1 }]);
+  feed.setCreatorEnabled("A", false);
+  assert.equal(feed.countByUid.get("A"), 2);
+  assert.equal(feed.disabledCreators.has("A"), true);
+
+  feed.applyRemoval({ deleted: new Set(["A1"]), retained: [{ bvid: "A2", uid: "A", sources: ["folder:1"] }] }, "A");
+  assert.equal(feed.videos.has("A1"), false);
+  assert.deepEqual(feed.videos.get("A2").sources, ["folder:1"]);
+  assert.equal(feed.countByUid.get("A") || 0, 0);
+  assert.equal(feed.disabledCreators.has("A"), false);
+  assert.deepEqual([...feed.videos.keys()], ["A2", "B1", "B2"]);
+  assert.equal(feed.history.has("B1"), true, "other UP's marks survive");
+  assert.equal([...feed.history.keys()].some(id => id === "A1"), false);
+
+  // Re-importing the same UID later starts from a clean slate.
+  feed.addVideos([{ bvid: "A1", uid: "A" }]);
+  assert.equal(feed.countByUid.get("A"), 1);
+  feed.reset();
+  assert.equal(feed.nextBatch().some(video => video.bvid === "B1"), false, "still respects remaining exclusions");
+});
+
+test("removeVideo drops a single video and its mark", () => {
+  const feed = new RandomFeed(
+    [{ bvid: "A1", uid: "A" }, { bvid: "A2", uid: "A" }],
+    [{ bvid: "A2", excluded: true, excludedAt: 1 }],
+  );
+  feed.applyRemoval({ deleted: new Set(["A2"]), retained: [] });
+  assert.equal(feed.videos.has("A2"), false);
+  assert.equal(feed.history.has("A2"), false);
+  assert.equal(feed.countByUid.get("A"), 1);
+  assert.equal(feed.canLoad(), true);
+});

@@ -145,6 +145,55 @@ async function countRecords(name) {
   });
 }
 
+// Keep the raw following checkpoint intact for pagination and count validation.
+async function removeRecords({ uid, bvid }) {
+  const db = await database;
+  const transaction = db.transaction(["creators", "videos", "history", "syncStates"], "readwrite");
+  const done = transactionDone(transaction);
+  const creators = transaction.objectStore("creators");
+  const videos = transaction.objectStore("videos");
+  const history = transaction.objectStore("history");
+  const states = transaction.objectStore("syncStates");
+  const deleted = new Set();
+  const retained = [];
+  try {
+    const [records, checkpoints] = await Promise.all([
+      uid ? requestResult(videos.index("uid").getAll(uid)) : [],
+      requestResult(states.getAll())
+    ]);
+    if (uid) {
+      creators.delete(uid);
+      states.delete("uploads:" + uid);
+      for (const video of records) {
+        const sources = (video.sources || []).filter(key => key !== "uploads:" + uid);
+        if (sources.length) {
+          const shared = { ...video, sources };
+          videos.put(shared);
+          retained.push(shared);
+        } else deleted.add(video.bvid);
+      }
+    } else deleted.add(bvid);
+
+    for (const id of deleted) {
+      videos.delete(id);
+      history.delete(id);
+    }
+    // A deleted BV must not leave a dangling reference in a restorable backup.
+    for (const state of checkpoints) {
+      if (state.kind === "following") continue;
+      if ([state.ids, state.baselineIds, state.lastCompleteIds].some(ids => ids?.some(id => deleted.has(id)))) {
+        states.delete(state.key);
+      }
+    }
+  } catch (error) {
+    try { transaction.abort(); } catch { /* Already aborted. */ }
+    await done.catch(() => {});
+    throw error;
+  }
+  await done;
+  return { deleted, retained };
+}
+
 async function writeMeta(key, value) {
   const db = await database;
   const transaction = db.transaction("meta", "readwrite");
@@ -244,4 +293,4 @@ async function exportRecoveryDatabase() {
   return { data, ...metadata.value };
 }
 
-export { writeRecords, readAll, countRecords, writeMeta, readMeta, writeCheckpoint, commitPage, exportDatabase, restoreDatabase, exportRecoveryDatabase };
+export { writeRecords, readAll, countRecords, writeMeta, readMeta, writeCheckpoint, commitPage, exportDatabase, restoreDatabase, exportRecoveryDatabase, removeRecords };

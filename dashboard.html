@@ -133,6 +133,7 @@
         <button id="enableAll" type="button" class="secondary">全部参与推荐</button>
         <button id="disableAll" type="button" class="secondary">全部暂停推荐</button>
       </div>
+      <p class="manager-summary">移除会清理本地投稿和同步进度，保留收藏夹与合集中的视频。你仍可重新导入该 UP 主。</p>
       <p id="managerSummary" class="manager-summary" role="status"></p>
       <div class="manager-table-wrap">
         <table class="source-table manager-table"><thead><tr><th>UP 主</th><th>UID</th><th>来源</th><th>已收录</th><th>同步状态</th><th>最后更新</th><th>参与推荐</th><th>操作</th></tr></thead><tbody id="creatorRows"></tbody></table>
@@ -174,6 +175,7 @@
             <option value="following">最近一次完成的关注列表（按同步页填写的账号）</option>
             <option value="pending">尚未完成同步的 UP 主</option>
           </select>
+          <p>「全部已导入」按当前名单导出。关注列表按上次读取的 B 站名单导出。</p>
           <button id="exportUids" class="secondary" type="button">下载 TXT</button>
         </div>
         <div class="source-box">

@@ -1,8 +1,8 @@
-# Bilibili Random Feed
+﻿# Bilibili Random Feed
 
 [简体中文](README.md) · **English**
 
-[Download v0.4.5 (ZIP)](https://github.com/Spage-y/bilibili-random-feed/releases/download/v0.4.5/bilibili-random-feed-v0.4.5.zip) · [Release notes](https://github.com/Spage-y/bilibili-random-feed/releases/tag/v0.4.5) · [Changelog (Chinese)](CHANGELOG.md)
+[Download v0.4.6 (ZIP)](https://github.com/Spage-y/bilibili-random-feed/releases/download/v0.4.6/bilibili-random-feed-v0.4.6.zip) · [Release notes](https://github.com/Spage-y/bilibili-random-feed/releases/tag/v0.4.6) · [Changelog (Chinese)](CHANGELOG.md)
 
 Rediscover older videos from creators you follow, revisit your favorites, or pick a video from a collection you subscribe to. The extension stores video metadata locally and opens videos on Bilibili.
 
@@ -16,13 +16,14 @@ This Manifest V3 extension supports Chrome and Edge 102 or later. The interface 
 - Import your following list or enter creator UIDs manually.
 - Pick a random video or choose a creator at random first. Scroll to load more videos without repeats in the same round.
 - Pause recommendations from individual folders and collections, hide a video or creator, and add videos to Bilibili Watch Later.
+- Remove local creator records or individual hidden videos with a two-step confirmation. You can import the same creator again.
 - Resume interrupted syncs, fetch new uploads, or recheck a creator's full upload history.
 - Export UIDs as text and back up or restore your local data as JSON.
 - Switch between light and dark themes. Drag the floating button to a screen edge or hide it in settings.
 
 ## Install or update
 
-1. [Download the ZIP](https://github.com/Spage-y/bilibili-random-feed/releases/download/v0.4.5/bilibili-random-feed-v0.4.5.zip) and extract it to a permanent folder. You can also use the extracted repository source. No build step is required.
+1. [Download the ZIP](https://github.com/Spage-y/bilibili-random-feed/releases/download/v0.4.6/bilibili-random-feed-v0.4.6.zip) and extract it to a permanent folder. You can also use the extracted repository source. No build step is required.
 2. Paste `chrome://extensions/` into Chrome’s address bar or `edge://extensions/` into Edge’s. Press Enter.
 3. Turn on **① Developer mode** (top right in Chrome, bottom left in Edge), then choose **② Load unpacked**. See the official [Chrome](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world) and [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading) guides if the labels differ.
 
@@ -50,6 +51,12 @@ Keep the feed tab open during sync. Close the management window as soon as the f
 
 - **A** · Hover over **关注投稿** and click **⋮**. **视频随机** picks a video directly. **UP 主随机** picks a creator first, then one of their uploads.
 - **B** · Click **⋯** on a card to add the video to Watch Later or hide the video or creator. Undo a hide under **管理中心 → 屏蔽管理**.
+
+### Remove a creator
+
+Choose **移除** under **管理中心 → UP 主管理** or **屏蔽管理**, then confirm. This removes the local creator entry, upload checkpoint and videos found only in that creator’s uploads. Videos in favorites and collections remain available through those lists. Your Bilibili following list stays intact. Import it again or enter the UID manually to add the creator back.
+
+Removing a single hidden video clears its local record and hide flag. A later sync may add it again.
 
 ## Favorites and collections
 
@@ -80,8 +87,8 @@ Open **管理中心 → 设置与备份** (Management → Settings and backup).
 
 ![Export creator UIDs, download a full backup, or restore a saved file](docs/images/backup.png)
 
-1. **下载 TXT** exports one UID per line. Paste these into the creator import field to reuse the list.
-2. **下载 JSON 备份** saves video metadata, creators, sync progress, list preferences, hidden items and appearance settings locally. Video media files are excluded.
+1. **下载 TXT** exports one UID per line. Paste these into the creator import field to reuse the list. The imported and pending scopes use the current local list. The last completed following list reflects the account at the time of import and may include locally removed creators.
+2. **下载 JSON 备份** saves video metadata, creators, sync progress, list preferences, hidden items and appearance settings locally. Video media files are excluded. A removed creator is absent from the imported list. Their UID can still appear in a following snapshot or as the author of a saved video.
 3. Select a JSON file and click **恢复备份**. After validation, confirming the restore **replaces the current database**. Use **下载上次恢复前的自动备份** to download the snapshot taken immediately before the last restore.
 
 Keep backups private.
